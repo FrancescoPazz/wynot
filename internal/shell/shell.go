@@ -1,0 +1,175 @@
+// Package shell contains the hooks that let wynot notice which commands work
+// and which do not, and the rules for which commands are worth noticing.
+package shell
+
+import (
+	_ "embed"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+//go:embed hook.zsh
+var zsh string
+
+//go:embed hook.bash
+var bash string
+
+//go:embed hook.fish
+var fish string
+
+// Script returns the hook for a shell, with the path of this program filled in.
+func Script(name, self string) (string, bool) {
+	s, ok := map[string]string{"zsh": zsh, "bash": bash, "fish": fish}[name]
+	quoted := "'" + strings.ReplaceAll(self, "'", `'\''`) + "'"
+	if name == "fish" {
+		quoted = "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(self) + "'"
+	}
+	return strings.ReplaceAll(s, "@WYNOT@", quoted), ok
+}
+
+// Words splits a simple command line the way a shell would. ok is false when
+// the line uses pipes, expansions or anything else that needs a real shell.
+func Words(line string) (words []string, ok bool) {
+	var cur strings.Builder
+	in := false
+	quote := byte(0)
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			} else {
+				cur.WriteByte(c)
+			}
+		case quote == '"':
+			switch c {
+			case '"':
+				quote = 0
+			case '$', '`', '!':
+				return nil, false
+			case '\\':
+				if i+1 < len(line) && strings.IndexByte("\"\\$`", line[i+1]) >= 0 {
+					i++
+				}
+				cur.WriteByte(line[i])
+			default:
+				cur.WriteByte(c)
+			}
+		case c == '\'' || c == '"':
+			quote, in = c, true
+		case c == '\\':
+			if i+1 == len(line) {
+				return nil, false
+			}
+			i++
+			cur.WriteByte(line[i])
+			in = true
+		case c == ' ' || c == '\t':
+			if in {
+				words = append(words, cur.String())
+				cur.Reset()
+				in = false
+			}
+		case strings.IndexByte("|&;<>$`*?~(){}[]#!\n", c) >= 0:
+			return nil, false
+		default:
+			cur.WriteByte(c)
+			in = true
+		}
+	}
+	if quote != 0 {
+		return nil, false
+	}
+	if in {
+		words = append(words, cur.String())
+	}
+	return words, true
+}
+
+// Join writes arguments as a command line.
+func Join(args []string) string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		if w, ok := Words(a); ok && len(w) == 1 && w[0] == a {
+			out[i] = a
+		} else {
+			out[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+var assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
+// program returns the first word that is not a variable assignment.
+func program(line string) (name string, rest []string) {
+	f := strings.Fields(line)
+	for len(f) > 0 && (assignment.MatchString(f[0]) || f[0] == "time" || f[0] == "env" || f[0] == "command" || f[0] == "exec") {
+		f = f[1:]
+	}
+	if len(f) == 0 {
+		return "", nil
+	}
+	return f[0][strings.LastIndexByte(f[0], '/')+1:], f[1:]
+}
+
+// ignored are programs whose exit code says nothing about the project.
+var ignored = strings.Fields(`cd ls ll la l pwd cat bat less more head tail vim vi nvim nano emacs hx code cursor zed subl
+	git gh glab hub lazygit tig jj man tldr which type where whence echo printf clear reset history exit logout top htop btop
+	ps kill pkill killall open xdg-open ssh scp sftp rsync curl wget http ping dig sudo su doas tmux screen fg bg jobs
+	export unset source . alias rm mv cp mkdir rmdir touch chmod chown ln find grep rg fd fzf ag sed awk sort uniq wc
+	diff tree du df brew apt apt-get dnf pacman wynot claude codex gemini aider opencode watch sleep test [ z zoxide nvm fnm pyenv
+	rbenv asdf mise direnv ncdu file stat date cal bc env printenv set read tee xargs yes true false : pbcopy pbpaste`)
+
+var interactive = []string{"python", "python3", "ipython", "node", "irb", "iex", "psql", "mysql", "sqlite3", "redis-cli",
+	"mongosh", "bash", "zsh", "fish", "sh", "deno", "bun", "php", "ruby", "lua", "ghci", "julia", "R", "scala"}
+
+// Worth reports whether a command's success is worth remembering.
+func Worth(line string) bool {
+	name, rest := program(line)
+	if name == "" || strings.HasPrefix(line, " ") || slices.Contains(ignored, name) {
+		return false
+	}
+	if len(rest) == 0 && slices.Contains(interactive, name) {
+		return false
+	}
+	if name == "docker" && len(rest) > 0 && slices.Contains([]string{"ps", "logs", "exec", "images", "stop", "start", "rm", "rmi", "inspect", "stats"}, rest[0]) {
+		return false
+	}
+	return true
+}
+
+var (
+	risky     = regexp.MustCompile(`(?i)(^|[^a-z])(deploy|publish|release|push|migrate|migrations?|destroy|apply|terraform|kubectl|helm|ansible-playbook|rollback|seed|prune|upload|rm)([^a-z]|$)`)
+	buildMode = regexp.MustCompile(`(?i)(-c|--config|--configuration|--profile|BUILD_TYPE)[ =]release`)
+)
+
+// Risky reports whether running a command many times could affect something
+// outside the project.
+func Risky(line string) bool {
+	return slices.ContainsFunc(strings.Fields(buildMode.ReplaceAllString(line, "")), func(w string) bool {
+		l := strings.ToLower(w)
+		// "--release" is a way to build, and tests of migrations are tests.
+		return risky.MatchString(w) && !strings.HasPrefix(w, "-") && !strings.Contains(l, "test") && !strings.Contains(l, "spec")
+	})
+}
+
+const sensitive = `[A-Za-z0-9_-]*(?:token|secret|passw|passphrase|api_?-?key|access_?-?key|private_?-?key|credential|auth)[A-Za-z0-9_-]*`
+
+var (
+	secretAssign = regexp.MustCompile(`(?i)(\b` + sensitive + `=)("[^"]*"|'[^']*'|[^\s"']+)`)
+	secretFlag   = regexp.MustCompile(`(?i)(--?` + sensitive + `\s+)("[^"]*"|'[^']*'|[^\s"'-][^\s"']*)`)
+	secretURL    = regexp.MustCompile(`(://[^\s/:@]*:)([^\s/@]+)(@)`)
+	secretBearer = regexp.MustCompile(`(?i)(bearer\s+)([^\s"']+)`)
+)
+
+// Mask hides secrets typed directly into a command.
+func Mask(line string) (masked string, changed bool) {
+	m := secretAssign.ReplaceAllString(line, "${1}***")
+	m = secretFlag.ReplaceAllString(m, "${1}***")
+	m = secretURL.ReplaceAllString(m, "${1}***${3}")
+	m = secretBearer.ReplaceAllString(m, "${1}***")
+	return m, m != line
+}
