@@ -1,0 +1,9 @@
+# Keeps the GitHub Actions in .github/workflows up to date. The program itself has no dependencies.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    labels: []
+    groups: # one pull request for all of them
+      actions: { patterns: ["*"] }
