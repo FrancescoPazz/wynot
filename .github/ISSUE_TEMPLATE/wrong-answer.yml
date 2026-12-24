@@ -1,0 +1,16 @@
+name: It blamed the wrong thing
+description: wynot pointed at a change that is not the cause, or missed it
+body:
+  - type: textarea
+    attributes:
+      label: What did wynot print?
+      render: text
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: What was the real cause?
+    validations: { required: true }
+  - type: input
+    attributes:
+      label: Version and system
+      placeholder: "wynot 0.1.0, macOS 26, zsh"

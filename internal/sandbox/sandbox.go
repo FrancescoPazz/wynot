@@ -1,0 +1,543 @@
+// Package sandbox builds a throwaway copy of a project in which old and new
+// versions of files can be swapped freely and a command can be run repeatedly.
+// The real project is only ever read.
+package sandbox
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/FrancescoPazz/wynot/internal/gitx"
+	"github.com/FrancescoPazz/wynot/internal/state"
+)
+
+const (
+	maxCopyBytes = 64 << 20 // larger directories Git ignores are linked, not copied
+	maxCopyFiles = 5000
+)
+
+// File is the content of one path. A nil *File means the path does not exist.
+type File struct {
+	Data []byte // the target, for symbolic links
+	Mode fs.FileMode
+}
+
+// Equal compares content and mode.
+func (f *File) Equal(g *File) bool {
+	if f == nil || g == nil {
+		return f == g
+	}
+	return f.Mode == g.Mode && bytes.Equal(f.Data, g.Data)
+}
+
+// Box is a copy of a project.
+type Box struct {
+	Root string // the real project
+	Dir  string // the copy
+
+	// Left lists build output and caches that exist in the project but were
+	// deliberately not copied. Copied lists build output that was.
+	Left, Copied []string
+
+	tmp     string
+	overlay map[string]*File // what currently differs from the project
+	orig    map[string]*File // project content of every path ever overlaid
+	stamps  map[string]stamp // to notice files that the command itself modified
+	pyPath  []string
+}
+
+type stamp struct {
+	size  int64
+	mtime time.Time
+	mode  fs.FileMode
+}
+
+// New copies a project. The repository must have a fresh snapshot.
+func New(r *gitx.Repo) (*Box, error) {
+	files, err := r.Files()
+	if err != nil {
+		return nil, err
+	}
+	extra, err := r.Ignored()
+	if err != nil {
+		return nil, err
+	}
+	removeStale()
+	tmp, err := os.MkdirTemp("", "wynot-")
+	if err != nil {
+		return nil, err
+	}
+	if tmp, err = filepath.EvalSymlinks(tmp); err != nil {
+		return nil, err
+	}
+	// Some tools derive names from the directory, so keep the last component.
+	b := &Box{Root: r.Root, Dir: filepath.Join(tmp, filepath.Base(r.Root)), tmp: tmp,
+		overlay: map[string]*File{}, orig: map[string]*File{}, stamps: map[string]stamp{}}
+	if err := b.fill(files, extra); err != nil {
+		b.Close()
+		return nil, err
+	}
+	return b, nil
+}
+
+// removeStale deletes copies left behind by runs that were killed.
+func removeStale() {
+	old, _ := filepath.Glob(filepath.Join(os.TempDir(), "wynot-*"))
+	for _, d := range old {
+		if fi, err := os.Lstat(d); err == nil && fi.IsDir() && time.Since(fi.ModTime()) > 48*time.Hour {
+			os.RemoveAll(d)
+		}
+	}
+}
+
+// Close deletes the copy. Links into the project are removed, not followed.
+func (b *Box) Close() error {
+	if err := os.RemoveAll(b.tmp); err == nil {
+		return nil
+	}
+	// Some tools make directories read-only.
+	filepath.WalkDir(b.tmp, func(p string, d fs.DirEntry, err error) error {
+		if d != nil && d.IsDir() {
+			os.Chmod(p, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(b.tmp)
+}
+
+func (b *Box) fill(files, extra []string) error {
+	if err := os.MkdirAll(b.Dir, 0o755); err != nil {
+		return err
+	}
+	var mu sync.Mutex
+	var firstErr error
+	jobs := make(chan string)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for p := range jobs {
+				st, err := copyPath(filepath.Join(b.Root, p), filepath.Join(b.Dir, p), b.Root, b.Dir)
+				mu.Lock()
+				if err == nil {
+					b.stamps[p] = st
+				} else if !os.IsNotExist(err) && firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+			}
+		})
+	}
+	for _, p := range files {
+		fi, err := os.Lstat(filepath.Join(b.Root, p))
+		if err == nil && fi.IsDir() { // a submodule
+			extra = append(extra, p+"/")
+			continue
+		}
+		jobs <- p
+	}
+	close(jobs)
+	wg.Wait()
+	if firstErr != nil {
+		return fmt.Errorf("copying the project: %w", firstErr)
+	}
+	for _, p := range extra {
+		if err := b.addExtra(p); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("copying %s: %w", p, err)
+		}
+	}
+	b.findEditableInstalls(extra)
+	return nil
+}
+
+var cacheDirs = regexp.MustCompile(`^(__pycache__|\..*cache|\.tox|\.nox|\.hypothesis|coverage|htmlcov|\.idea|\.vs|\.DS_Store|\.git)$`)
+
+// addExtra brings in something Git does not track.
+func (b *Box) addExtra(p string) error {
+	src, dst := filepath.Join(b.Root, p), filepath.Join(b.Dir, p)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	base := filepath.Base(p)
+	fi, err := os.Lstat(src)
+	switch {
+	case err != nil:
+		return err
+	case cacheDirs.MatchString(base):
+		if base != ".git" {
+			b.Left = append(b.Left, p)
+		}
+		return nil
+	case !fi.IsDir():
+		if fi.Size() > maxCopyBytes {
+			return os.Symlink(src, dst)
+		}
+		st, err := copyPath(src, dst, b.Root, b.Dir)
+		if err == nil {
+			b.stamps[p] = st
+		}
+		return err
+	case base == "node_modules":
+		return b.linkNodeModules(src, dst)
+	case gitx.IsDependencyDir(p):
+		return os.Symlink(src, dst)
+	case !small(src):
+		if gitx.IsOutputDir(p) {
+			b.Left = append(b.Left, p)
+			return nil
+		}
+		return os.Symlink(src, dst)
+	}
+	if gitx.IsOutputDir(p) {
+		b.Copied = append(b.Copied, p)
+	}
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, path)
+		to := filepath.Join(dst, rel)
+		if d.IsDir() {
+			if d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			if d.Name() == "node_modules" {
+				if err := b.linkNodeModules(path, to); err != nil {
+					return err
+				}
+				return filepath.SkipDir
+			}
+			return os.MkdirAll(to, 0o755)
+		}
+		_, err = copyPath(path, to, b.Root, b.Dir)
+		return err
+	})
+}
+
+func small(dir string) bool {
+	var size int64
+	n := 0
+	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if d.Name() == "node_modules" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if fi, err := d.Info(); err == nil {
+			size += fi.Size()
+		}
+		if n++; n > maxCopyFiles || size > maxCopyBytes {
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return err == nil && n <= maxCopyFiles && size <= maxCopyBytes
+}
+
+// linkNodeModules makes a real node_modules whose entries link to the original
+// ones. Entries that point back into the project, as workspaces do, are linked
+// to the copy instead, otherwise tests would load the unmodified sources.
+func (b *Box) linkNodeModules(src, dst string) error {
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		name := e.Name()
+		switch {
+		case strings.HasPrefix(name, "@") && e.IsDir():
+			if err := b.linkNodeModules(from, to); err != nil {
+				return err
+			}
+		case strings.HasPrefix(name, ".") && e.IsDir() && name != ".bin" && name != ".pnpm" && name != ".store":
+			// Tool caches such as .vite and .cache: let the copy grow its own.
+		case e.Type()&fs.ModeSymlink != 0:
+			real, err := filepath.EvalSymlinks(from)
+			if err != nil {
+				continue // dangling
+			}
+			if rel, ok := inside(b.Root, real); ok && !gitx.InDir(rel, []string{"node_modules"}) {
+				real = filepath.Join(b.Dir, rel)
+			}
+			if err := os.Symlink(real, to); err != nil {
+				return err
+			}
+		default:
+			if err := os.Symlink(from, to); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func inside(root, p string) (rel string, ok bool) {
+	rel, err := filepath.Rel(root, p)
+	return rel, err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
+var quoted = regexp.MustCompile(`['"](/[^'"]+)['"]`)
+
+// findEditableInstalls looks for Python packages installed with "pip install -e"
+// from this very project. They hard-code the original path, which would make
+// tests import the wrong sources, so the copy's paths are put in front.
+func (b *Box) findEditableInstalls(extra []string) {
+	venvs := []string{os.Getenv("VIRTUAL_ENV"), filepath.Join(b.Root, ".venv"), filepath.Join(b.Root, "venv")}
+	for _, p := range extra {
+		if base := filepath.Base(p); base == ".venv" || base == "venv" {
+			venvs = append(venvs, filepath.Join(b.Root, p))
+		}
+	}
+	add := func(p string) {
+		if rel, ok := inside(b.Root, p); ok || filepath.Clean(p) == b.Root {
+			if to := filepath.Join(b.Dir, rel); !slices.Contains(b.pyPath, to) {
+				b.pyPath = append(b.pyPath, to)
+			}
+		}
+	}
+	for _, v := range venvs {
+		if v == "" {
+			continue
+		}
+		for _, sp := range state.SitePackages(v) {
+			pths, _ := filepath.Glob(filepath.Join(sp, "*.pth"))
+			for _, f := range pths {
+				data, _ := os.ReadFile(f)
+				for line := range strings.Lines(string(data)) {
+					if line = strings.TrimSpace(line); strings.HasPrefix(line, "/") {
+						add(line)
+					}
+				}
+			}
+			finders, _ := filepath.Glob(filepath.Join(sp, "__editable__*.py"))
+			for _, f := range finders {
+				data, _ := os.ReadFile(f)
+				for _, m := range quoted.FindAllSubmatch(data, -1) {
+					add(filepath.Dir(string(m[1])))
+				}
+			}
+		}
+	}
+}
+
+// copyPath copies a regular file or symbolic link with its mode and mtime.
+func copyPath(src, dst, root, copyRoot string) (stamp, error) {
+	fi, err := os.Lstat(src)
+	if err != nil {
+		return stamp{}, err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return stamp{}, err
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		target, err := os.Readlink(src)
+		if err != nil {
+			return stamp{}, err
+		}
+		if rel, ok := inside(root, target); ok && filepath.IsAbs(target) {
+			target = filepath.Join(copyRoot, rel)
+		}
+		if err := os.Symlink(target, dst); err != nil {
+			return stamp{}, err
+		}
+		return stampOf(dst)
+	}
+	if !fi.Mode().IsRegular() {
+		return stamp{}, fs.ErrNotExist // sockets and pipes: nothing to copy
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return stamp{}, err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fi.Mode().Perm()|0o200)
+	if err != nil {
+		return stamp{}, err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return stamp{}, err
+	}
+	if err := out.Close(); err != nil {
+		return stamp{}, err
+	}
+	if err := os.Chtimes(dst, fi.ModTime(), fi.ModTime()); err != nil {
+		return stamp{}, err
+	}
+	return stampOf(dst)
+}
+
+func stampOf(p string) (stamp, error) {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return stamp{}, err
+	}
+	return stamp{fi.Size(), fi.ModTime(), fi.Mode()}, nil
+}
+
+// Read returns the project's own version of a path, as it was copied.
+func (b *Box) Read(p string) (*File, error) {
+	if f, ok := b.orig[p]; ok {
+		return f, nil
+	}
+	f, err := readFile(filepath.Join(b.Dir, p))
+	if err != nil {
+		return nil, err
+	}
+	b.orig[p] = f
+	return f, nil
+}
+
+func readFile(p string) (*File, error) {
+	fi, err := os.Lstat(p)
+	if os.IsNotExist(err) || (err == nil && fi.IsDir()) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		t, err := os.Readlink(p)
+		return &File{Data: []byte(t), Mode: fs.ModeSymlink}, err
+	}
+	data, err := os.ReadFile(p)
+	return &File{Data: data, Mode: fi.Mode().Perm()}, err
+}
+
+// Apply makes the copy equal to the project except for the given paths.
+func (b *Box) Apply(overlay map[string]*File) error {
+	if err := b.repair(); err != nil {
+		return err
+	}
+	// Deletions first, so that a file can take the place of a directory.
+	var writes []string
+	for _, p := range b.paths(overlay) {
+		want, ok := overlay[p]
+		if !ok {
+			want = b.orig[p]
+		}
+		have, ok := b.overlay[p]
+		if !ok {
+			var err error
+			if have, err = b.Read(p); err != nil {
+				return err
+			}
+		}
+		switch {
+		case want.Equal(have):
+		case want == nil:
+			if err := b.write(p, nil); err != nil {
+				return err
+			}
+		default:
+			writes = append(writes, p)
+		}
+	}
+	for _, p := range writes {
+		want, ok := overlay[p]
+		if !ok {
+			want = b.orig[p]
+		}
+		if err := b.write(p, want); err != nil {
+			return err
+		}
+	}
+	b.overlay = overlay
+	return nil
+}
+
+func (b *Box) paths(overlay map[string]*File) []string {
+	var ps []string
+	for p := range b.overlay {
+		ps = append(ps, p)
+	}
+	for p := range overlay {
+		if _, ok := b.overlay[p]; !ok {
+			ps = append(ps, p)
+		}
+	}
+	slices.Sort(ps)
+	return ps
+}
+
+func (b *Box) write(p string, f *File) error {
+	full := filepath.Join(b.Dir, p)
+	if err := os.Remove(full); err != nil && !os.IsNotExist(err) && f == nil {
+		return err
+	}
+	if f == nil {
+		delete(b.stamps, p)
+		// Like Git, do not leave empty directories behind.
+		for d := filepath.Dir(full); d != b.Dir && os.Remove(d) == nil; {
+			d = filepath.Dir(d)
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return err
+	}
+	var err error
+	if f.Mode&fs.ModeSymlink != 0 {
+		err = os.Symlink(string(f.Data), full)
+	} else if err = os.WriteFile(full, f.Data, f.Mode.Perm()|0o200); err == nil {
+		err = os.Chmod(full, f.Mode.Perm()|0o200)
+	}
+	if err != nil {
+		return err
+	}
+	b.stamps[p], err = stampOf(full)
+	return err
+}
+
+// repair puts back project files that the command changed while running, so
+// that one run cannot influence the next. New files are left alone: they are
+// usually build output that makes the following runs faster.
+func (b *Box) repair() error {
+	for p, want := range b.stamps {
+		if have, err := stampOf(filepath.Join(b.Dir, p)); err == nil && have == want {
+			continue
+		}
+		f, ok := b.overlay[p]
+		if !ok {
+			if f, ok = b.orig[p]; !ok {
+				var err error
+				if f, err = readFile(filepath.Join(b.Root, p)); err != nil {
+					return err
+				}
+			}
+		}
+		if f == nil {
+			continue
+		}
+		if err := b.write(p, f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DropOutput deletes build output from the copy and reports whether any existed.
+func (b *Box) DropOutput() (bool, error) {
+	for _, p := range b.Copied {
+		if err := os.RemoveAll(filepath.Join(b.Dir, p)); err != nil {
+			return false, err
+		}
+	}
+	return len(b.Copied) > 0, nil
+}
