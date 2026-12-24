@@ -1,5 +1,6 @@
 name: It blamed the wrong thing
 description: wynot pointed at a change that is not the cause, or missed it
+labels: [wrong-answer]
 body:
   - type: textarea
     attributes:
