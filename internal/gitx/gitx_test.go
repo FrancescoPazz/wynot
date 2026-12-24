@@ -1,28 +1,18 @@
 package gitx
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
-)
 
-func sh(t *testing.T, dir, script string) string {
-	t.Helper()
-	cmd := exec.Command("sh", "-ec", script)
-	cmd.Dir = dir
-	// The last three stop Git from tidying up .git in the background after a commit.
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
-		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t",
-		"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("%s: %v\n%s", script, err, out)
-	}
-	return string(out)
-}
+	"github.com/FrancescoPazz/wynot/internal/gittest"
+)
 
 func open(t *testing.T, dir string) *Repo {
 	t.Helper()
@@ -56,18 +46,37 @@ func paths(c []Change) string {
 
 // fingerprint covers everything in .git that a user could notice changing.
 func fingerprint(t *testing.T, dir string) string {
-	return sh(t, dir, `find .git -type f -exec cksum {} + | sort; git stash list; git status --porcelain`)
+	t.Helper()
+	var out strings.Builder
+	err := filepath.WalkDir(filepath.Join(dir, ".git"), func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		fmt.Fprintf(&out, "%s %x\n", p, sha256.Sum256(b))
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.String() + gittest.Git(t, dir, "stash", "list") + gittest.Git(t, dir, "status", "--porcelain")
 }
 
 func TestSnapshotNeverTouchesTheUsersGit(t *testing.T) {
 	d := t.TempDir()
-	sh(t, d, `git init -q; echo a>a; echo b>b; git add .; git commit -qm 1; echo c>c; echo aa>a; git add a; echo aaa>a; rm b`)
+	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, d, "a", "a\n", "b", "b\n")
+	gittest.Commit(t, d)
+	gittest.Write(t, d, "c", "c\n", "a", "aa\n")
+	gittest.Git(t, d, "add", "a")
+	gittest.Write(t, d, "a", "aaa\n")
+	gittest.Remove(t, d, "b")
 	before := fingerprint(t, d)
 	r := open(t, d)
 	first := snap(t, r)
-	sh(t, d, `echo z>z`)
+	gittest.Write(t, d, "z", "z\n")
 	second := snap(t, r)
-	sh(t, d, `rm z`)
+	gittest.Remove(t, d, "z")
 	if after := fingerprint(t, d); after != before {
 		t.Fatalf(".git changed:\n%s\n---\n%s", before, after)
 	}
@@ -87,10 +96,11 @@ func TestSnapshotNeverTouchesTheUsersGit(t *testing.T) {
 
 func TestSecretsAndHugeFilesStayOut(t *testing.T) {
 	d := t.TempDir()
-	sh(t, d, `git init -q; echo a>a; git add .; git commit -qm 1
-		echo TOKEN=x>.env; echo k>server.pem; echo ok>.env.example; echo '{}'>credentials.json
-		mkdir -p node_modules/x; echo j>node_modules/x/i.js
-		dd if=/dev/zero of=huge bs=1048576 count=6 2>/dev/null`)
+	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, d, "a", "a\n")
+	gittest.Commit(t, d)
+	gittest.Write(t, d, ".env", "TOKEN=x\n", "server.pem", "k\n", ".env.example", "ok\n", "credentials.json", "{}\n",
+		"node_modules/x/i.js", "j\n", "huge", strings.Repeat("\x00", 6<<20))
 	r := open(t, d)
 	c, err := r.Diff("HEAD", snap(t, r))
 	if err != nil || paths(c) != ".env.example" {
@@ -100,13 +110,14 @@ func TestSecretsAndHugeFilesStayOut(t *testing.T) {
 
 func TestWithoutGit(t *testing.T) {
 	d := t.TempDir()
-	sh(t, d, `echo '{}'>package.json; echo 1>x.js; mkdir -p node_modules/a src; echo 1>node_modules/a/i.js; echo 1>src/y.js; echo S=1>.env`)
+	gittest.Write(t, d, "package.json", "{}\n", "x.js", "1\n", "node_modules/a/i.js", "1\n", "src/y.js", "1\n", ".env", "S=1\n")
 	r := open(t, filepath.Join(d, "src"))
 	if r.IsGit {
 		t.Fatal("should not be a git repo")
 	}
 	one := snap(t, r)
-	sh(t, d, `echo 2>x.js; rm src/y.js; echo 1>src/z.js`)
+	gittest.Write(t, d, "x.js", "2\n", "src/z.js", "1\n")
+	gittest.Remove(t, d, "src/y.js")
 	c, err := r.Diff(one, snap(t, r))
 	if err != nil {
 		t.Fatal(err)
@@ -121,31 +132,63 @@ func TestWithoutGit(t *testing.T) {
 
 func TestEdgeCases(t *testing.T) {
 	d := t.TempDir()
-	sh(t, d, `git init -q; mkdir -p 'dir with space'; printf 'x\n'>'dir with space/ünï "q".txt'; ln -s a link; printf '#!/bin/sh\n'>run; chmod +x run; git add .; git commit -qm 1`)
+	name, want := `dir with space/ünï "q".txt`, `dir with space/ünï "q".txt link run`
+	if runtime.GOOS == "windows" { // no quotes in names there, and nothing marks a file as executable
+		name, want = "dir with space/ünï q.txt", "dir with space/ünï q.txt link"
+	}
+	link, run := filepath.Join(d, "link"), filepath.Join(d, "run")
+	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, d, name, "x\n", "run", "#!/bin/sh\n")
+	os.Chmod(run, 0o755)
+	if err := os.Symlink("a", link); err != nil {
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		want = strings.TrimSuffix(want, " link") // links need a privilege there
+	}
+	gittest.Commit(t, d)
 	r := open(t, filepath.Join(d, "dir with space"))
 	base := snap(t, r)
-	sh(t, d, `printf 'y\n'>>'dir with space/ünï "q".txt'; rm link; ln -s b link; chmod -x run; mkdir nested; cd nested; git init -q; echo n>n`)
+	gittest.Write(t, d, name, "x\ny\n", "nested/n", "n\n")
+	os.Remove(link)
+	os.Symlink("b", link)
+	os.Chmod(run, 0o644)
+	gittest.Git(t, filepath.Join(d, "nested"), "init", "-q")
 	c, err := r.Diff(base, snap(t, r))
-	if err != nil || paths(c) != `dir with space/ünï "q".txt link run` {
-		t.Fatalf("got %q %v", paths(c), err)
+	if err != nil || paths(c) != want {
+		t.Fatalf("got %q %v, want %q", paths(c), err, want)
 	}
 }
 
 func TestMergeConflictAndEmptyRepo(t *testing.T) {
 	d := t.TempDir()
-	sh(t, d, `git init -q -b main; echo new>f`)
+	gittest.Git(t, d, "init", "-q", "-b", "main")
+	gittest.Write(t, d, "f", "new\n")
 	r := open(t, d)
 	snap(t, r) // no commits, no index
-	sh(t, d, `git add .; git commit -qm 0; git checkout -qb o; echo o>f; git commit -qam o; git checkout -q main; echo m>f; git commit -qam m; git merge o >/dev/null || true; git status --porcelain | grep -q UU`)
+	gittest.Commit(t, d)
+	gittest.Git(t, d, "checkout", "-qb", "o")
+	gittest.Write(t, d, "f", "o\n")
+	gittest.Commit(t, d)
+	gittest.Git(t, d, "checkout", "-q", "main")
+	gittest.Write(t, d, "f", "m\n")
+	gittest.Commit(t, d)
+	gittest.Command(d, "merge", "o").Run() // fails, as it should
+	if s := gittest.Git(t, d, "status", "--porcelain"); s != "UU f\n" {
+		t.Fatalf("expected a conflict, got %q", s)
+	}
 	snap(t, r) // conflicted index
 }
 
 func TestSweepKeepsWhatIsNeeded(t *testing.T) {
 	d := t.TempDir()
-	sh(t, d, `git init -q; echo a>a; git add .; git commit -qm 1; mkdir s; echo keep>s/k`)
+	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, d, "a", "a\n")
+	gittest.Commit(t, d)
+	gittest.Write(t, d, "s/k", "keep\n")
 	r := open(t, d)
 	keep := snap(t, r)
-	sh(t, d, `echo drop>s/k`)
+	gittest.Write(t, d, "s/k", "drop\n")
 	drop := snap(t, r)
 	c, _ := r.Diff(keep, drop)
 	if err := r.Sweep([]string{keep}); err != nil {
@@ -162,7 +205,11 @@ func TestSweepKeepsWhatIsNeeded(t *testing.T) {
 
 func TestWorktree(t *testing.T) {
 	d := t.TempDir()
-	sh(t, d, `mkdir m; cd m; git init -q; echo a>a; git add .; git commit -qm 1; git worktree add -q ../w; echo b>../w/a`)
+	gittest.Write(t, d, "m/a", "a\n")
+	gittest.Git(t, filepath.Join(d, "m"), "init", "-q")
+	gittest.Commit(t, filepath.Join(d, "m"))
+	gittest.Git(t, filepath.Join(d, "m"), "worktree", "add", "-q", "../w")
+	gittest.Write(t, d, "w/a", "b\n")
 	r := open(t, filepath.Join(d, "w"))
 	c, err := r.Diff("HEAD", snap(t, r))
 	if err != nil || paths(c) != "a" {
@@ -183,9 +230,11 @@ func TestSecretNames(t *testing.T) {
 
 func TestIgnoredListsEachThingOnce(t *testing.T) {
 	d := t.TempDir()
-	sh(t, d, `git init -q; printf 'dist\nvendor/*.tmp\n' > .gitignore; mkdir -p .venv/bin .venv/lib dist pkg/node_modules/a vendor
-		echo '*' > .venv/.gitignore; touch .venv/pyvenv.cfg .venv/bin/python .venv/lib/x dist/a dist/b pkg/node_modules/a/i.js pkg/x vendor/kept vendor/y.tmp
-		echo S=1 > .env; git add .gitignore pkg/x vendor/kept; git commit -qm 1`)
+	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, d, ".gitignore", "dist\nvendor/*.tmp\n", ".venv/.gitignore", "*\n", ".venv/pyvenv.cfg", "", ".venv/bin/python", "",
+		".venv/lib/x", "", "dist/a", "", "dist/b", "", "pkg/node_modules/a/i.js", "", "pkg/x", "", "vendor/kept", "", "vendor/y.tmp", "", ".env", "S=1\n")
+	gittest.Git(t, d, "add", ".gitignore", "pkg/x", "vendor/kept")
+	gittest.Git(t, d, "commit", "-qm", "1")
 	r := open(t, d)
 	snap(t, r)
 	got, err := r.Ignored()
