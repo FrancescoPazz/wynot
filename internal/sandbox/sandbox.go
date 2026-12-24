@@ -52,6 +52,7 @@ type Box struct {
 	overlay map[string]*File // what currently differs from the project
 	orig    map[string]*File // project content of every path ever overlaid
 	stamps  map[string]stamp // to notice files that the command itself modified
+	wrote   map[string]*File // what we wrote after the first copy, for the same reason
 	pyPath  []string
 }
 
@@ -81,7 +82,7 @@ func New(r *gitx.Repo) (*Box, error) {
 	}
 	// Some tools derive names from the directory, so keep the last component.
 	b := &Box{Root: r.Root, Dir: filepath.Join(tmp, filepath.Base(r.Root)), tmp: tmp,
-		overlay: map[string]*File{}, orig: map[string]*File{}, stamps: map[string]stamp{}}
+		overlay: map[string]*File{}, orig: map[string]*File{}, stamps: map[string]stamp{}, wrote: map[string]*File{}}
 	if err := b.fill(files, extra); err != nil {
 		b.Close()
 		return nil, err
@@ -483,6 +484,7 @@ func (b *Box) write(p string, f *File) error {
 	}
 	if f == nil {
 		delete(b.stamps, p)
+		delete(b.wrote, p)
 		// Like Git, do not leave empty directories behind.
 		for d := filepath.Dir(full); d != b.Dir && os.Remove(d) == nil; {
 			d = filepath.Dir(d)
@@ -501,6 +503,7 @@ func (b *Box) write(p string, f *File) error {
 	if err != nil {
 		return err
 	}
+	b.wrote[p] = f
 	b.stamps[p], err = stampOf(full)
 	return err
 }
@@ -510,7 +513,7 @@ func (b *Box) write(p string, f *File) error {
 // usually build output that makes the following runs faster.
 func (b *Box) repair() error {
 	for p, want := range b.stamps {
-		if have, err := stampOf(filepath.Join(b.Dir, p)); err == nil && have == want {
+		if have, err := stampOf(filepath.Join(b.Dir, p)); err == nil && have == want && b.asWritten(p) {
 			continue
 		}
 		f, ok := b.overlay[p]
@@ -530,6 +533,18 @@ func (b *Box) repair() error {
 		}
 	}
 	return nil
+}
+
+// asWritten checks the content of a file that we wrote ourselves. Its stamp is
+// not enough: if the command changes the file right after us, a coarse clock
+// gives both changes the same time.
+func (b *Box) asWritten(p string) bool {
+	want := b.wrote[p]
+	if want == nil {
+		return true
+	}
+	have, err := readFile(filepath.Join(b.Dir, p))
+	return err == nil && have != nil && bytes.Equal(have.Data, want.Data)
 }
 
 // DropOutput deletes build output from the copy and reports whether any existed.
