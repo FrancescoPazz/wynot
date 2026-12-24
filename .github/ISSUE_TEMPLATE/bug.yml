@@ -1,0 +1,25 @@
+name: Something else went wrong
+description: wynot crashed, got stuck, did not install, or did something you did not expect
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Did `wynot` blame the wrong line? Please use the other form.
+        Did it change your files, or store a secret? Please [report it in private](https://github.com/FrancescoPazz/wynot/security/advisories/new).
+  - type: textarea
+    attributes:
+      label: What did you run, and what happened?
+      description: Please copy what wynot printed, and leave out passwords and keys.
+      render: text
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: What did you expect?
+    validations: { required: true }
+  - type: input
+    attributes:
+      label: Version and system
+      description: wynot --version prints the version
+      placeholder: "wynot 0.1.1, Ubuntu 26.04, bash"
+    validations: { required: true }

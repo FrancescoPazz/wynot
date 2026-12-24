@@ -1,0 +1,17 @@
+name: An idea
+description: Something wynot could do better
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `wynot` does one thing: it finds the change that broke a command. Ideas that help with that are the most likely to get in.
+  - type: textarea
+    attributes:
+      label: What were you trying to do?
+      description: A real example helps more than a general description.
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: What would have helped?
+    validations: { required: true }
