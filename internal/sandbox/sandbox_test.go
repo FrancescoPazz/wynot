@@ -151,6 +151,40 @@ func TestOneRunCannotAffectTheNext(t *testing.T) {
 	}
 }
 
+func TestNoticesAChangeInTheSameInstant(t *testing.T) {
+	d := t.TempDir()
+	sh(t, d, `git init -q; echo 1 > a; echo 1 > b; git add .`)
+	b := box(t, d)
+	ov := map[string]*File{"b": {Data: []byte("2\n"), Mode: 0o644}}
+	apply := func() {
+		t.Helper()
+		if err := b.Apply(ov); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply()
+	run(t, b, `echo longer > a`)
+	apply() // now both files were written by us: b for the search, a to repair it
+	for _, name := range []string{"a", "b"} {
+		p := filepath.Join(b.Dir, name)
+		fi, err := os.Lstat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Clocks of file systems can be too coarse to tell two quick writes apart.
+		if err := os.Chtimes(p, fi.ModTime(), fi.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply()
+	if got := run(t, b, `cat a b`).Output; got != "1\n2\n" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestWorkspacesLoadTheCopy(t *testing.T) {
 	d := t.TempDir()
 	sh(t, d, `git init -q; echo node_modules > .gitignore; mkdir -p packages/lib node_modules/@org node_modules/dep
