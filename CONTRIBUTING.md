@@ -21,6 +21,8 @@ The shell hook tests also want `python3`, and skip the shells you do not have.
 | `internal/store` | What is remembered between runs |
 | `internal/shell` | Hooks for zsh, bash and fish |
 
+What differs between systems lives in files ending in `_unix.go` and `_windows.go`. Everything else is shared.
+
 Two promises must hold, and tests check both: the project is never modified, and values of variables are never written to disk.
 
 `bench/` measures how often the answer is right. If you change the search, run it before and after.

@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package main
 
@@ -8,6 +8,6 @@ import (
 )
 
 func main() {
-	fmt.Fprintln(os.Stderr, "wynot runs on macOS and Linux. On Windows, use it inside WSL.")
+	fmt.Fprintln(os.Stderr, "wynot runs on macOS and Linux.")
 	os.Exit(1)
 }

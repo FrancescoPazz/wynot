@@ -1,5 +1,3 @@
-//go:build unix
-
 // Package store keeps what wynot remembers between runs, under the user's data
 // directory. Everything is readable by the user only.
 package store
@@ -14,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"syscall"
 	"time"
 
 	"github.com/FrancescoPazz/wynot/internal/gitx"
@@ -84,7 +81,7 @@ func OpenProject(r *gitx.Repo) (*Project, func(), error) {
 		return nil, nil, err
 	}
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err := tryLock(lock)
 		if err == nil {
 			break
 		}

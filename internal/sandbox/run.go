@@ -1,5 +1,3 @@
-//go:build unix
-
 package sandbox
 
 import (
@@ -9,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -78,15 +75,15 @@ func (b *Box) Run(ctx context.Context, c Command, dir string, environ []string, 
 	out := &tail{}
 	cmd.Stdout, cmd.Stderr = out, out
 	// Its own process group, so that everything it started can be stopped.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	ownGroup(cmd)
+	cmd.Cancel = func() error { return killGroup(cmd) }
 	cmd.WaitDelay = time.Second
 
 	start := time.Now()
 	err := cmd.Start()
 	if err == nil {
 		err = cmd.Wait()
-		syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // servers left in the background
+		killGroup(cmd) // servers left in the background
 	}
 	if err == exec.ErrWaitDelay {
 		err = nil // it passed, but something it started kept the output open
