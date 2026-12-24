@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 // Command wynot finds the change that broke a command that used to work.
 package main
@@ -60,6 +60,10 @@ type options struct {
 }
 
 func main() {
+	if unsupported != "" {
+		fmt.Fprintln(os.Stderr, unsupported)
+		os.Exit(1)
+	}
 	code, err := run(os.Args[1:])
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {

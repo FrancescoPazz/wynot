@@ -1,5 +1,3 @@
-//go:build unix
-
 // Package ui prints progress and results for people. Everything goes to
 // standard error, so that the output of the command itself stays clean.
 package ui
@@ -10,10 +8,8 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
-	"unsafe"
 
 	"github.com/FrancescoPazz/wynot/internal/ddmin"
 )
@@ -40,19 +36,6 @@ func NewPrinter(f *os.File) *Printer {
 		p.Color = true
 	}
 	return p
-}
-
-// termWidth returns 0 when f is not a terminal.
-func termWidth(f *os.File) int {
-	var ws struct{ Row, Col, X, Y uint16 }
-	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), uintptr(syscall.TIOCGWINSZ), uintptr(unsafe.Pointer(&ws)))
-	if e != 0 {
-		return 0
-	}
-	if ws.Col == 0 {
-		return 80
-	}
-	return int(ws.Col)
 }
 
 // IsTerminal reports whether f is a terminal.

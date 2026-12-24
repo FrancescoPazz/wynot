@@ -1,5 +1,3 @@
-//go:build unix
-
 // Package hunt finds the change that made a command stop working.
 //
 // It works in a throwaway copy of the project. First it finds a version that

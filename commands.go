@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 package main
 
@@ -368,7 +368,7 @@ func hook(args []string) error {
 		return nil
 	}
 	cmd := exec.Command(self, append([]string{"record"}, args...)...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	detach(cmd)
 	return cmd.Start()
 }
 
