@@ -122,6 +122,17 @@ func TestTheProjectIsNeverModified(t *testing.T) {
 	}
 }
 
+// Servers leave sockets and pipes in ignored directories. They cannot be copied,
+// but everything next to them can.
+func TestCopiesWhatIsNextToAPipe(t *testing.T) {
+	d := t.TempDir()
+	sh(t, d, `git init -q; echo tmp > .gitignore; echo 1 > a; git add .; git commit -qm 1
+		mkdir -p tmp/m; echo a > tmp/a; mkfifo tmp/b tmp/m/b; echo c > tmp/m/c; echo z > tmp/z`)
+	if r := run(t, box(t, d), `cat tmp/a tmp/m/c tmp/z; test ! -e tmp/b`); !r.Passed || r.Output != "a\nc\nz\n" {
+		t.Fatalf("%+v", r)
+	}
+}
+
 func TestApplySwitchesBackAndForth(t *testing.T) {
 	d := t.TempDir()
 	sh(t, d, `git init -q; echo now > a; mkdir dir; echo f > dir/f; git add .`)
