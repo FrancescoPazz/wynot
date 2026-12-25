@@ -2,8 +2,9 @@
 
 What changes for people who use `wynot`. Version numbers follow [semantic versioning](https://semver.org): before 1.0, a new second number may change how things work.
 
-## Unreleased
+## [0.1.2](https://github.com/FrancescoPazz/wynot/releases/tag/v0.1.2) - 2026-12-25
 
+- **Fixed:** a command that installs packages, such as `npm install`, could change files right inside the real `node_modules`. If you stopped `wynot` halfway, npm was left with a wrong list of what is installed. Tests could also change an ignored file larger than 64 MB, such as a database. These files are now copied. Installed packages themselves are still linked, so a command that writes into them changes the real ones ([#14](https://github.com/FrancescoPazz/wynot/issues/14)).
 - **Fixed:** a password typed in a command was only partly hidden in the history of `wynot` if it had a space or a quote in it, and not at all in headers such as `X-Api-Key` and in JSON. To delete what was recorded before, run `wynot forget --all` ([#20](https://github.com/FrancescoPazz/wynot/pull/20)).
 - **Fixed:** `wynot` could miss a change made in the same second as the last commit, and then name an older one or none at all ([#18](https://github.com/FrancescoPazz/wynot/issues/18)).
 - **Fixed:** a socket or a pipe in an ignored directory, such as `tmp/server.sock`, made `wynot` leave the files after it out of its copy. A command that needs them could then fail there for no good reason ([#22](https://github.com/FrancescoPazz/wynot/pull/22)).
