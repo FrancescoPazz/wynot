@@ -44,7 +44,7 @@ Options, before the command:
   --json               print the result as JSON on standard output
 
 Every attempt happens in a throwaway copy of your project. Installed packages and
-large ignored directories are not copied: wynot stops if the command changes them.
+large ignored directories are often only linked: wynot stops if the command changes them.
 `
 
 type list []string

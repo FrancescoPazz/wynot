@@ -58,8 +58,10 @@ type Box struct {
 	wrote   map[string]*File // what we wrote after the first copy, for the same reason
 	pyPath  []string
 
-	linked []string         // paths of the project that the copy has links to
-	before map[string]stamp // the files in them when Watch was called
+	linked   []link           // what is too large to copy
+	hidden   []link           // directories in node_modules that are only there if they can be cloned
+	packages []link           // links in node_modules to other packages
+	before   map[string]stamp // the files behind linked, when the copy was made
 }
 
 type stamp struct {
@@ -163,6 +165,9 @@ func (b *Box) fill(files, extra []string) error {
 			return fmt.Errorf("copying %s: %w", p, err)
 		}
 	}
+	if err := b.addLinked(); err != nil {
+		return fmt.Errorf("copying the project: %w", err)
+	}
 	b.findEditableInstalls(extra)
 	return nil
 }
@@ -187,7 +192,8 @@ func (b *Box) addExtra(p string) error {
 		return nil
 	case !fi.IsDir():
 		if fi.Size() > maxCopyFile {
-			return b.link(src, dst)
+			b.linked = append(b.linked, link{src, dst})
+			return nil
 		}
 		st, err := copyPath(src, dst, b.Root, b.Dir)
 		if err == nil && st.mode&fs.ModeIrregular == 0 { // a junction has nothing to repair
@@ -197,13 +203,15 @@ func (b *Box) addExtra(p string) error {
 	case base == "node_modules":
 		return b.linkNodeModules(src, dst)
 	case gitx.IsDependencyDir(p):
-		return b.link(src, dst)
+		b.linked = append(b.linked, link{src, dst})
+		return nil
 	case !small(src):
 		if gitx.IsOutputDir(p) {
 			b.Left = append(b.Left, p)
 			return nil
 		}
-		return b.link(src, dst)
+		b.linked = append(b.linked, link{src, dst})
+		return nil
 	}
 	if gitx.IsOutputDir(p) {
 		b.Copied = append(b.Copied, p)
@@ -303,24 +311,22 @@ func (b *Box) linkNodeModules(src, dst string) error {
 		case strings.HasPrefix(name, ".") && e.IsDir() && name != ".pnpm" && name != ".store":
 			// Let the copy grow its own .vite and .cache, and also its own stores, or
 			// installing packages would change the real ones. Links still lead there.
-			if slices.Contains(stores, name) {
-				b.linked = append(b.linked, from)
+			if !cacheDirs.MatchString(name) && !gitx.IsOutputDir(name) {
+				b.hidden = append(b.hidden, link{from, to})
 			}
 		case fsx.IsLink(from, e.Type()):
 			real, err := fsx.Real(from)
 			if err != nil {
 				continue // dangling
 			}
-			if rel, ok := inside(b.Root, real); ok && !gitx.InDir(filepath.ToSlash(rel), []string{"node_modules"}) {
-				real = filepath.Join(b.Dir, rel)
-			}
-			if err := fsx.Link(real, to); err != nil {
+			rel, ok := inside(b.Root, real)
+			if !ok || gitx.InDir(filepath.ToSlash(rel), []string{"node_modules"}) {
+				b.packages = append(b.packages, link{real, to})
+			} else if err := fsx.Link(filepath.Join(b.Dir, rel), to); err != nil {
 				return err
 			}
 		default:
-			if err := b.link(from, to); err != nil {
-				return err
-			}
+			b.linked = append(b.linked, link{from, to})
 		}
 	}
 	return nil

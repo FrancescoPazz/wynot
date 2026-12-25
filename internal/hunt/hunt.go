@@ -158,9 +158,6 @@ func Hunt(ctx context.Context, r *gitx.Repo, o Options, rep Reporter) (*Result, 
 		h.timeout = firstTimeout
 	}
 	defer box.Close()
-	if !o.AllowChanges {
-		box.Watch()
-	}
 
 	res, err := h.hunt(ctx)
 	if err == nil && res.Status == Found {
@@ -244,8 +241,10 @@ func (h *hunter) probe(ctx context.Context, c config, done func(ddmin.Outcome, t
 		c.env = os.Environ()
 	}
 	r, err := h.box.Run(ctx, h.Command, h.Dir, c.env, h.timeout)
-	if changed := h.box.Changed(); len(changed) > 0 {
-		return ddmin.Other, changedError(changed)
+	if !h.AllowChanges {
+		if changed := h.box.Changed(); len(changed) > 0 {
+			return ddmin.Other, changedError(changed)
+		}
 	}
 	if err != nil {
 		return ddmin.Other, err
