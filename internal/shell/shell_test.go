@@ -2,6 +2,7 @@ package shell
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -14,22 +15,46 @@ func TestWords(t *testing.T) {
 		`  go   test ./...  `:  {"go", "test", "./..."},
 		`x "say \"hi\" \n"`:    {"x", `say "hi" \n`},
 	} {
-		if got, ok := Words(in); !ok || !slices.Equal(got, want) {
-			t.Errorf("Words(%q) = %q %v", in, got, ok)
+		if got, ok := words(in, false); !ok || !slices.Equal(got, want) {
+			t.Errorf("words(%q) = %q %v", in, got, ok)
 		}
 	}
 	for _, in := range []string{`a | b`, `a && b`, `echo $X`, `a "$X"`, `ls *.go`, `a 'b`, `a > f`, "a `b`"} {
-		if got, ok := Words(in); ok {
-			t.Errorf("Words(%q) = %q, want ok=false", in, got)
+		if got, ok := words(in, false); ok {
+			t.Errorf("words(%q) = %q, want ok=false", in, got)
+		}
+	}
+}
+
+func TestWordsOnWindows(t *testing.T) {
+	for in, want := range map[string][]string{
+		`npm test`:                    {"npm", "test"},
+		`.\run.cmd src\a.js`:          {`.\run.cmd`, `src\a.js`},
+		`"C:\my app\" 'it''s' "a""b"`: {`C:\my app\`, "it's", `a"b`},
+	} {
+		if got, ok := words(in, true); !ok || !slices.Equal(got, want) {
+			t.Errorf("words(%q) = %q %v", in, got, ok)
+		}
+	}
+	// PowerShell makes a list of a,b and Command Prompt replaces %X%.
+	for _, in := range []string{`a | b`, `x a,b`, `x %X%`, `x "%X%"`, `x "$env:X"`, `x @y`, `a ^& b`, `"a`} {
+		if got, ok := words(in, true); ok {
+			t.Errorf("words(%q) = %q, want ok=false", in, got)
 		}
 	}
 }
 
 func TestJoinRoundTrips(t *testing.T) {
-	for _, args := range [][]string{{"npm", "test"}, {"a b", "it's", "$X", ""}, {"--x=a|b"}} {
-		if got, ok := Words(Join(args)); !ok || !slices.Equal(got, args) {
-			t.Errorf("%q -> %q -> %q", args, Join(args), got)
+	for _, args := range [][]string{{"npm", "test"}, {"a b", "it's", "$X", ""}, {"--x=a|b"}, {`c:\a b\`, `"`, "%X%", "a,b", `it's "$X"`}} {
+		for _, windows := range []bool{false, true} {
+			if got, ok := words(join(args, windows), windows); !ok || !slices.Equal(got, args) {
+				t.Errorf("%q -> %q -> %q", args, join(args, windows), got)
+			}
 		}
+	}
+	// Works in Command Prompt as well, where ' means nothing.
+	if got := join([]string{"pytest", "-k", "a or b", `.\x`}, true); got != `pytest -k "a or b" .\x` {
+		t.Error(got)
 	}
 }
 
@@ -38,6 +63,10 @@ func TestWorth(t *testing.T) {
 		"npm test": true, "CI=1 npm test": true, "./run.sh": true, "make": true, "node x.js": true, "docker compose up -d": true,
 		"cd ..": false, "git status": false, "vim x": false, " npm test": false, "node": false, "python3": false,
 		"docker logs x": false, "": false, "/bin/ls": false, "FOO=1": false,
+		`.\Run-Tests.ps1`: true, `$env:CI = "1"; npm test`: true, "Invoke-Pester": true, `& '.\x' y`: true, "golangci-lint run": true,
+		"Get-ChildItem": false, "Remove-Item x": false, "cd..": false, `cd\`: false, "DIR": false, `C:\Git\cmd\git.exe status`: false,
+		"$x = 5": false, `$env:CI = "1"`: false, "cls": false, "powershell": false,
+		"setx TOKEN x": false, `[Environment]::SetEnvironmentVariable("TOKEN", "x")`: false,
 	} {
 		if Worth(in) != want {
 			t.Errorf("Worth(%q) = %v", in, !want)
@@ -51,6 +80,7 @@ func TestRisky(t *testing.T) {
 		"npm test": false, "go test ./...": false, "make format": false, "pytest tests/test_pushing.py": false, "npm run build": false,
 		"cargo test --release": false, "swift test -c release": false, "cmake --build . --config Release": false,
 		"pytest tests/test_migrations.py": false, "npm run release": true, "npm run test:push": false, "make test && make deploy": true,
+		"Remove-Item x": true, "npm test; del x": true,
 	} {
 		if Risky(in) != want {
 			t.Errorf("Risky(%q) = %v", in, !want)
@@ -67,10 +97,32 @@ func TestMask(t *testing.T) {
 		`x postgres://u:pw@h/db`:               `x postgres://u:***@h/db`,
 		`x -H "Authorization: Bearer abc.def"`: `x -H "Authorization: Bearer ***"`,
 		`PORT=3000 npm test -- --watch=false`:  `PORT=3000 npm test -- --watch=false`,
+		`$env:API_TOKEN = "a b"; npm test`:     `$env:API_TOKEN = ***; npm test`,
+		`${env:MY-SECRET}='x'; npm test`:       `${env:MY-SECRET}=***; npm test`,
+		`$password = 'x'; y $password`:         `$password = ***; y $password`,
+		`set DB_PASSWORD=x&& npm test`:         `set DB_PASSWORD=*** npm test`,
+		`x -Token:abc -Password "a b"`:         `x -Token:*** -Password ***`,
+		`ConvertTo-SecureString "a" -Force`:    `ConvertTo-SecureString *** -Force`,
+		`ConvertTo-SecureString -String a`:     `ConvertTo-SecureString -String ***`,
+		`$env:TOKEN='it''s'; npm test`:         `$env:TOKEN=*** npm test`,
+		"$env:TOKEN=\"a`\"b\"; npm test":       `$env:TOKEN=*** npm test`,
+		`$env:CI = "1"; npm test`:              `$env:CI = "1"; npm test`,
 	} {
 		got, changed := Mask(in)
 		if got != want || changed != (in != want) {
 			t.Errorf("Mask(%q) = %q %v", in, got, changed)
 		}
+	}
+}
+
+func TestScript(t *testing.T) {
+	for name, want := range map[string]string{"bash": `'/a b/it'\''s'`, "fish": `'/a b/it\'s'`, "powershell": `'/a b/it''s'`, "pwsh": `'/a b/it''s'`} {
+		s, ok := Script(name, "/a b/it's")
+		if !ok || !strings.Contains(s, want) || strings.Contains(s, "@WYNOT@") {
+			t.Errorf("%s: %v\n%s", name, ok, s)
+		}
+	}
+	if _, ok := Script("tcsh", "x"); ok {
+		t.Error("a hook for tcsh")
 	}
 }

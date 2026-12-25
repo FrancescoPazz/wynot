@@ -5,6 +5,7 @@ package shell
 import (
 	_ "embed"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -18,25 +19,42 @@ var bash string
 //go:embed hook.fish
 var fish string
 
+//go:embed hook.ps1
+var powershell string
+
 // Script returns the hook for a shell, with the path of this program filled in.
 func Script(name, self string) (string, bool) {
-	s, ok := map[string]string{"zsh": zsh, "bash": bash, "fish": fish}[name]
+	s, ok := map[string]string{"zsh": zsh, "bash": bash, "fish": fish, "powershell": powershell, "pwsh": powershell}[name]
 	quoted := "'" + strings.ReplaceAll(self, "'", `'\''`) + "'"
-	if name == "fish" {
+	switch name {
+	case "fish":
 		quoted = "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(self) + "'"
+	case "powershell", "pwsh":
+		quoted = "'" + strings.ReplaceAll(self, "'", "''") + "'"
 	}
 	return strings.ReplaceAll(s, "@WYNOT@", quoted), ok
 }
 
 // Words splits a simple command line the way a shell would. ok is false when
 // the line uses pipes, expansions or anything else that needs a real shell.
-func Words(line string) (words []string, ok bool) {
+func Words(line string) ([]string, bool) { return words(line, runtime.GOOS == "windows") }
+
+// On Windows a backslash is part of a path, and a quote inside quotes is written
+// twice. What PowerShell and Command Prompt treat differently needs the shell.
+func words(line string, windows bool) (words []string, ok bool) {
+	special := "|&;<>$`*?~(){}[]#!\n"
+	if windows {
+		special += ",@^%"
+	}
 	var cur strings.Builder
 	in := false
 	quote := byte(0)
 	for i := 0; i < len(line); i++ {
 		c := line[i]
 		switch {
+		case windows && quote == c && i+1 < len(line) && line[i+1] == c:
+			cur.WriteByte(c)
+			i++
 		case quote == '\'':
 			if c == '\'' {
 				quote = 0
@@ -44,12 +62,12 @@ func Words(line string) (words []string, ok bool) {
 				cur.WriteByte(c)
 			}
 		case quote == '"':
-			switch c {
-			case '"':
+			switch {
+			case c == '"':
 				quote = 0
-			case '$', '`', '!':
+			case c == '$', c == '`', c == '!' && !windows, c == '%' && windows:
 				return nil, false
-			case '\\':
+			case c == '\\' && !windows:
 				if i+1 < len(line) && strings.IndexByte("\"\\$`", line[i+1]) >= 0 {
 					i++
 				}
@@ -59,7 +77,7 @@ func Words(line string) (words []string, ok bool) {
 			}
 		case c == '\'' || c == '"':
 			quote, in = c, true
-		case c == '\\':
+		case c == '\\' && !windows:
 			if i+1 == len(line) {
 				return nil, false
 			}
@@ -72,7 +90,7 @@ func Words(line string) (words []string, ok bool) {
 				cur.Reset()
 				in = false
 			}
-		case strings.IndexByte("|&;<>$`*?~(){}[]#!\n", c) >= 0:
+		case strings.IndexByte(special, c) >= 0:
 			return nil, false
 		default:
 			cur.WriteByte(c)
@@ -89,30 +107,48 @@ func Words(line string) (words []string, ok bool) {
 }
 
 // Join writes arguments as a command line.
-func Join(args []string) string {
+func Join(args []string) string { return join(args, runtime.GOOS == "windows") }
+
+func join(args []string, windows bool) string {
 	out := make([]string, len(args))
 	for i, a := range args {
-		if w, ok := Words(a); ok && len(w) == 1 && w[0] == a {
+		w, ok := words(a, windows)
+		switch {
+		case ok && len(w) == 1 && w[0] == a:
 			out[i] = a
-		} else {
+		case !windows:
 			out[i] = "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+		case strings.ContainsAny(a, "\"$`%"):
+			out[i] = "'" + strings.ReplaceAll(a, "'", "''") + "'"
+		default: // both shells understand these quotes
+			out[i] = `"` + a + `"`
 		}
 	}
 	return strings.Join(out, " ")
 }
 
-var assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+var (
+	assignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	// PowerShell: $env:CI = "1"; npm test
+	psAssignment = regexp.MustCompile(`^\s*\$[\w:{}-]+\s*=\s*("[^"]*"|'[^']*'|[^\s;]+)\s*(;|$)`)
+	psCommand    = regexp.MustCompile(`^[A-Z][A-Za-z]+-[A-Z][A-Za-z]+$`)
+	extension    = regexp.MustCompile(`(?i)\.(exe|cmd|bat)$`)
+)
 
 // program returns the first word that is not a variable assignment.
 func program(line string) (name string, rest []string) {
+	for psAssignment.MatchString(line) {
+		line = psAssignment.ReplaceAllString(line, "")
+	}
 	f := strings.Fields(line)
-	for len(f) > 0 && (assignment.MatchString(f[0]) || f[0] == "time" || f[0] == "env" || f[0] == "command" || f[0] == "exec") {
+	for len(f) > 0 && (assignment.MatchString(f[0]) || slices.Contains([]string{"time", "env", "command", "exec", "&"}, f[0])) {
 		f = f[1:]
 	}
 	if len(f) == 0 {
 		return "", nil
 	}
-	return f[0][strings.LastIndexByte(f[0], '/')+1:], f[1:]
+	name = strings.Trim(f[0], `"'`)
+	return extension.ReplaceAllString(name[strings.LastIndexAny(name, `/\`)+1:], ""), f[1:]
 }
 
 // ignored are programs whose exit code says nothing about the project.
@@ -121,18 +157,26 @@ var ignored = strings.Fields(`cd ls ll la l pwd cat bat less more head tail vim 
 	ps kill pkill killall open xdg-open ssh scp sftp rsync curl wget http ping dig sudo su doas tmux screen fg bg jobs
 	export unset source . alias rm mv cp mkdir rmdir touch chmod chown ln find grep rg fd fzf ag sed awk sort uniq wc
 	diff tree du df brew apt apt-get dnf pacman wynot codex gemini aider opencode watch sleep test [ z zoxide nvm fnm pyenv
-	rbenv asdf mise direnv ncdu file stat date cal bc env printenv set read tee xargs yes true false : pbcopy pbpaste`)
+	rbenv asdf mise direnv ncdu file stat date cal bc env printenv set read tee xargs yes true false : pbcopy pbpaste
+	dir cls del erase ren copy xcopy robocopy move md rd chdir pushd popd cd.. explorer notepad winget choco scoop tasklist
+	taskkill ipconfig setx gci gc sl ii iwr irm iex invoke-webrequest invoke-restmethod invoke-item invoke-expression`)
 
 var interactive = []string{"python", "python3", "ipython", "node", "irb", "iex", "psql", "mysql", "sqlite3", "redis-cli",
-	"mongosh", "bash", "zsh", "fish", "sh", "deno", "bun", "php", "ruby", "lua", "ghci", "julia", "R", "scala"}
+	"mongosh", "bash", "zsh", "fish", "sh", "deno", "bun", "php", "ruby", "lua", "ghci", "julia", "R", "scala",
+	"powershell", "pwsh", "cmd"}
 
 // Worth reports whether a command's success is worth remembering.
 func Worth(line string) bool {
 	name, rest := program(line)
-	if name == "" || strings.HasPrefix(line, " ") || slices.Contains(ignored, name) {
+	is := func(w string) bool { return strings.EqualFold(w, name) }
+	if name == "" || strings.HasPrefix(line, " ") || slices.ContainsFunc(ignored, is) {
 		return false
 	}
-	if len(rest) == 0 && slices.Contains(interactive, name) {
+	// [Environment]::Exit(0), Get-ChildItem and the like. What runs tests is called Invoke-Pester.
+	if name[0] == '[' || psCommand.MatchString(name) && !strings.HasPrefix(name, "Invoke-") {
+		return false
+	}
+	if len(rest) == 0 && slices.ContainsFunc(interactive, is) {
 		return false
 	}
 	if name == "docker" && len(rest) > 0 && slices.Contains([]string{"ps", "logs", "exec", "images", "stop", "start", "rm", "rmi", "inspect", "stats"}, rest[0]) {
@@ -142,7 +186,7 @@ func Worth(line string) bool {
 }
 
 var (
-	risky     = regexp.MustCompile(`(?i)(^|[^a-z])(deploy|publish|release|push|migrate|migrations?|destroy|apply|terraform|kubectl|helm|ansible-playbook|rollback|seed|prune|upload|rm)([^a-z]|$)`)
+	risky     = regexp.MustCompile(`(?i)(^|[^a-z])(deploy|publish|release|push|migrate|migrations?|destroy|apply|terraform|kubectl|helm|ansible-playbook|rollback|seed|prune|upload|rm|rmdir|del|remove-item)([^a-z]|$)`)
 	buildMode = regexp.MustCompile(`(?i)(-c|--config|--configuration|--profile|BUILD_TYPE)[ =]release`)
 )
 
@@ -163,11 +207,14 @@ var (
 	secretFlag   = regexp.MustCompile(`(?i)(--?` + sensitive + `\s+)("[^"]*"|'[^']*'|[^\s"'-][^\s"']*)`)
 	secretURL    = regexp.MustCompile(`(://[^\s/:@]*:)([^\s/@]+)(@)`)
 	secretBearer = regexp.MustCompile(`(?i)(bearer\s+)([^\s"']+)`)
+	// PowerShell: $env:TOKEN = "x", -Token:x and ConvertTo-SecureString "x"
+	secretPS = regexp.MustCompile(`(?i)(\$[{a-z:]*` + sensitive + `}?\s*=\s*|\s-` + sensitive + `:|ConvertTo-SecureString\s+(?:-String\s+)?)("(?:[^"\x60]|\x60.|"")*"|'(?:[^']|'')*'|[^\s"';-][^\s"';]*)`)
 )
 
 // Mask hides secrets typed directly into a command.
 func Mask(line string) (masked string, changed bool) {
-	m := secretAssign.ReplaceAllString(line, "${1}***")
+	m := secretPS.ReplaceAllString(line, "${1}***")
+	m = secretAssign.ReplaceAllString(m, "${1}***")
 	m = secretFlag.ReplaceAllString(m, "${1}***")
 	m = secretURL.ReplaceAllString(m, "${1}***${3}")
 	m = secretBearer.ReplaceAllString(m, "${1}***")

@@ -132,12 +132,7 @@ func runCommand(ctx context.Context, o options, args []string) (int, error) {
 
 // runAttached runs the command for real, exactly as if wynot was not there.
 func runAttached(j *job, quiet bool) (code int, interrupted bool) {
-	argv := j.cmd.Args
-	if len(argv) == 0 {
-		argv = []string{j.cmd.Shell, "-c", j.cmd.Line}
-	}
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir = j.wd()
+	cmd := j.cmd.Exec(context.Background(), j.wd(), nil, nil)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if quiet { // standard output is for the result only
 		cmd.Stdout = os.Stderr
@@ -186,19 +181,13 @@ func search(ctx context.Context, o options, j *job, proj *store.Project, e *stor
 		}
 	}
 	opt.RunAgain = func(ctx context.Context) bool {
-		argv := j.cmd.Args
-		if len(argv) == 0 {
-			argv = []string{j.cmd.Shell, "-c", j.cmd.Line}
-		}
 		limit := opt.Timeout
 		if limit == 0 {
 			limit = 10 * time.Minute
 		}
 		ctx, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		cmd.Dir = j.wd()
-		return cmd.Run() == nil
+		return j.cmd.Exec(ctx, j.wd(), nil, nil).Run() == nil
 	}
 
 	prog := &ui.Progress{Printer: p}

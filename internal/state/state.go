@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -88,23 +89,47 @@ var noisyVars = []string{
 	"COLORTERM", "COLORFGBG", "TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID", "TERMINFO", "SECURITYSESSIONID",
 	"LaunchInstanceID", "INVOCATION_ID", "JOURNAL_STREAM", "MANPATH", "INFOPATH", "PAGER", "LESS", "SESSION_MANAGER",
 	"FNM_MULTISHELL_PATH", "MAIL", "DBUS_SESSION_BUS_ADDRESS", "AI_AGENT", "OLDCWD",
+	// Windows: PowerShell 5.1 and 7 and Git Bash each set some of these
+	"PSModulePath", "SESSIONNAME", "CLIENTNAME", "MSYSTEM", "EXEPATH", "PLINK_PROTOCOL", "ORIGINAL_PATH", "ORIGINAL_TEMP", "ORIGINAL_TMP",
 }
 
 var noisyPrefixes = []string{
 	"SSH_", "TMUX", "STY", "XDG_", "ITERM", "KITTY_", "WEZTERM_", "ALACRITTY_", "GHOSTTY_", "KONSOLE_", "VTE_", "WT_",
 	"VSCODE_", "CURSOR_", "ZED_", "STARSHIP_", "P9K_", "_P9K", "POWERLEVEL9K_", "ZSH_", "BASH_", "FISH_", "__", "ATUIN_",
 	"DIRENV_", "MISE_", "CODEX_", "GNOME_", "KDE_", "GTK_", "QT_", "WAYLAND_", "GIT_", "LC_TERMINAL", "npm_", "WYNOT_",
+	"MSYSTEM_", "MINGW_", "EFC_",
 }
 
 func noisy(name string) bool {
-	return slices.Contains(noisyVars, name) ||
-		slices.ContainsFunc(noisyPrefixes, func(p string) bool { return strings.HasPrefix(name, p) })
+	return slices.ContainsFunc(noisyVars, func(v string) bool { return VarName(v) == name }) ||
+		slices.ContainsFunc(noisyPrefixes, func(p string) bool { return strings.HasPrefix(name, VarName(p)) })
+}
+
+// VarName makes names of variables comparable: on Windows, Path is PATH.
+func VarName(name string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToUpper(name)
+	}
+	return name
+}
+
+// WithVar returns the variables with one of them set to a value, or removed.
+func WithVar(env []string, name string, val *string) []string {
+	env = slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		k, _, _ := strings.Cut(kv, "=")
+		return VarName(k) == VarName(name)
+	})
+	if val != nil {
+		env = append(env, name+"="+*val)
+	}
+	return env
 }
 
 func captureEnv(environ []string, hash func([]byte) string) map[string]Value {
 	env := map[string]Value{}
 	for _, kv := range environ {
 		name, val, ok := strings.Cut(kv, "=")
+		name = VarName(name)
 		if !ok || name == "" || noisy(name) {
 			continue
 		}

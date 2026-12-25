@@ -182,6 +182,9 @@ func pythonPackages(venv string, out map[string]string) bool {
 // SitePackages finds the package directories of a Python virtual environment.
 func SitePackages(venv string) []string {
 	m, _ := fs.Glob(os.DirFS(venv), "lib/python*/site-packages")
+	if len(m) == 0 {
+		m, _ = fs.Glob(os.DirFS(venv), "Lib/site-packages") // Windows
+	}
 	for i := range m {
 		m[i] = filepath.Join(venv, m[i])
 	}
