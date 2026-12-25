@@ -245,6 +245,7 @@ func TestFileLevelCulprits(t *testing.T) {
 		"mode":    {"printf '#!/bin/sh\n' > run; chmod +x run", "chmod -x run", "./run", "run", "has different permissions"},
 		"binary":  {`printf 'a\0b' > bin`, `printf 'a\0c' > bin`, "grep -q b bin", "bin", "changed"},
 		"symlink": {"echo 1 > x; echo 2 > y; ln -s x l", "ln -sf y l", "grep -q 1 l", "l", "changed"},
+		"outside": {"mkdir ../shared; echo 1 > ../shared/x; echo 2 > ../shared/y; ln -s ../shared/x l", "ln -sf ../shared/y l", "grep -q 1 l", "l", "changed"},
 		"space":   {"touch a", "mkdir 'a b'; echo x > 'a b/ü c'", "test ! -d 'a b'", "a b/ü c", "is new"},
 	} {
 		t.Run(name, func(t *testing.T) {

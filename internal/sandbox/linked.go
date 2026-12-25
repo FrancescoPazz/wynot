@@ -110,29 +110,18 @@ func (b *Box) moveScripts(venv string) {
 	}
 }
 
-// moveLink corrects the clone of a link that is absolute, and so leads back into
-// the project, or relative to something outside, which is not next to the copy.
+// moveLink corrects the clone of the link at p.
 func (b *Box) moveLink(p string) {
 	target, err := os.Readlink(p)
-	if err != nil {
+	moved := moveTarget(target, p, b.Root, b.Dir)
+	if err != nil || moved == target {
 		return
-	}
-	abs := target
-	if !filepath.IsAbs(target) {
-		abs = filepath.Join(filepath.Dir(p), target)
-	}
-	rel, ok := inside(b.Root, abs)
-	if ok = ok || rel == "."; ok != filepath.IsAbs(target) {
-		return
-	}
-	if ok {
-		abs = filepath.Join(b.Dir, rel)
 	}
 	at, _ := filepath.Rel(b.Root, p)
 	if dir, ok := b.own(filepath.Dir(filepath.Join(b.Dir, at))); ok {
 		to := filepath.Join(dir, filepath.Base(p))
 		if os.Remove(to) == nil {
-			os.Symlink(abs, to)
+			os.Symlink(moved, to)
 		}
 	}
 }
