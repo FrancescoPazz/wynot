@@ -268,6 +268,10 @@ func small(dir string) bool {
 	return err == nil && n <= maxCopyFiles && size <= maxCopyBytes
 }
 
+// stores are where Bun and Deno keep the packages that node_modules has links to,
+// and where Prisma puts the client that it generates.
+var stores = []string{".bun", ".deno", ".prisma"}
+
 // linkNodeModules makes a real node_modules whose entries link to the original
 // ones. Entries that point back into the project, as workspaces do, are linked
 // to the copy instead, otherwise tests would load the unmodified sources.
@@ -297,7 +301,11 @@ func (b *Box) linkNodeModules(src, dst string) error {
 				return err
 			}
 		case strings.HasPrefix(name, ".") && e.IsDir() && name != ".pnpm" && name != ".store":
-			// Tool caches such as .vite and .cache: let the copy grow its own.
+			// Let the copy grow its own .vite and .cache, and also its own stores, or
+			// installing packages would change the real ones. Links still lead there.
+			if slices.Contains(stores, name) {
+				b.linked = append(b.linked, from)
+			}
 		case fsx.IsLink(from, e.Type()):
 			real, err := fsx.Real(from)
 			if err != nil {
