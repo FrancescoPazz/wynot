@@ -57,6 +57,9 @@ type Box struct {
 	stamps  map[string]stamp // to notice files that the command itself modified
 	wrote   map[string]*File // what we wrote after the first copy, for the same reason
 	pyPath  []string
+
+	linked []string         // paths of the project that the copy has links to
+	before map[string]stamp // the files in them when Watch was called
 }
 
 type stamp struct {
@@ -184,7 +187,7 @@ func (b *Box) addExtra(p string) error {
 		return nil
 	case !fi.IsDir():
 		if fi.Size() > maxCopyFile {
-			return fsx.Link(src, dst)
+			return b.link(src, dst)
 		}
 		st, err := copyPath(src, dst, b.Root, b.Dir)
 		if err == nil && st.mode&fs.ModeIrregular == 0 { // a junction has nothing to repair
@@ -194,13 +197,13 @@ func (b *Box) addExtra(p string) error {
 	case base == "node_modules":
 		return b.linkNodeModules(src, dst)
 	case gitx.IsDependencyDir(p):
-		return fsx.Link(src, dst)
+		return b.link(src, dst)
 	case !small(src):
 		if gitx.IsOutputDir(p) {
 			b.Left = append(b.Left, p)
 			return nil
 		}
-		return fsx.Link(src, dst)
+		return b.link(src, dst)
 	}
 	if gitx.IsOutputDir(p) {
 		b.Copied = append(b.Copied, p)
@@ -307,7 +310,7 @@ func (b *Box) linkNodeModules(src, dst string) error {
 				return err
 			}
 		default:
-			if err := fsx.Link(from, to); err != nil {
+			if err := b.link(from, to); err != nil {
 				return err
 			}
 		}
