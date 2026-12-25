@@ -453,13 +453,22 @@ func splitNul(b []byte) []string {
 	return strings.Split(strings.TrimSuffix(string(b), "\x00"), "\x00")
 }
 
+// copyFile keeps the time of the file. Git rechecks what has changed since it
+// wrote its index, and takes the time of the file for that moment.
 func copyFile(from, to string) error {
+	fi, err := os.Stat(from)
+	if err != nil {
+		return err
+	}
 	b, err := os.ReadFile(from)
 	if err != nil {
 		return err
 	}
 	tmp := to + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	if err := os.Chtimes(tmp, fi.ModTime(), fi.ModTime()); err != nil {
 		return err
 	}
 	return fsx.Retry(func() error { return os.Rename(tmp, to) })

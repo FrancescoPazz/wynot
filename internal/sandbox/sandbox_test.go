@@ -364,6 +364,7 @@ func TestRunStopsEverythingItStarted(t *testing.T) {
 	one, two := filepath.Join(log, "one"), filepath.Join(log, "two")
 	stopped := func(files ...string) {
 		t.Helper()
+		time.Sleep(50 * time.Millisecond) // a write that had already begun can still arrive
 		var before []int64
 		for _, f := range files {
 			before = append(before, size(f))

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/FrancescoPazz/wynot/internal/fsx"
 	"github.com/FrancescoPazz/wynot/internal/gittest"
@@ -92,6 +93,25 @@ func TestSnapshotNeverTouchesTheUsersGit(t *testing.T) {
 	b, err := r.Blobs([]string{c[0].NewSHA})
 	if err != nil || string(b[c[0].NewSHA]) != "z\n" {
 		t.Fatalf("%q %v", b, err)
+	}
+}
+
+// Git compares times by the second, and has a way to notice what changes in the
+// second in which it wrote its index. Working on a copy of the index must keep it.
+func TestNoticesAChangeInTheSecondOfTheCommit(t *testing.T) {
+	d := t.TempDir()
+	gittest.Git(t, d, "init", "-q")
+	nextSecond := func() { // and a bit, because the clock of file systems can be some milliseconds late
+		time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(1050 * time.Millisecond)))
+	}
+	nextSecond()
+	gittest.Write(t, d, "a", "1\n")
+	gittest.Commit(t, d)
+	gittest.Write(t, d, "a", "2\n")
+	nextSecond()
+	r := open(t, d)
+	if c, err := r.Diff("HEAD", snap(t, r)); err != nil || paths(c) != "a" {
+		t.Fatalf("got %q %v", paths(c), err)
 	}
 }
 
