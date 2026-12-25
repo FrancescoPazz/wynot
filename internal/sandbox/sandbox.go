@@ -23,6 +23,7 @@ import (
 const (
 	maxCopyBytes = 64 << 20 // larger directories Git ignores are linked, not copied
 	maxCopyFiles = 5000
+	maxCopyFile  = 1 << 30 // the same for a single file, such as a database
 )
 
 // File is the content of one path. A nil *File means the path does not exist.
@@ -178,7 +179,7 @@ func (b *Box) addExtra(p string) error {
 		}
 		return nil
 	case !fi.IsDir():
-		if fi.Size() > maxCopyBytes {
+		if fi.Size() > maxCopyFile {
 			return os.Symlink(src, dst)
 		}
 		st, err := copyPath(src, dst, b.Root, b.Dir)
@@ -200,6 +201,10 @@ func (b *Box) addExtra(p string) error {
 	if gitx.IsOutputDir(p) {
 		b.Copied = append(b.Copied, p)
 	}
+	return b.copyDir(src, dst)
+}
+
+func (b *Box) copyDir(src, dst string) error {
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -250,6 +255,7 @@ func small(dir string) bool {
 // linkNodeModules makes a real node_modules whose entries link to the original
 // ones. Entries that point back into the project, as workspaces do, are linked
 // to the copy instead, otherwise tests would load the unmodified sources.
+// Files and .bin are copied, because installing packages writes to them.
 func (b *Box) linkNodeModules(src, dst string) error {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err
@@ -266,7 +272,15 @@ func (b *Box) linkNodeModules(src, dst string) error {
 			if err := b.linkNodeModules(from, to); err != nil {
 				return err
 			}
-		case strings.HasPrefix(name, ".") && e.IsDir() && name != ".bin" && name != ".pnpm" && name != ".store":
+		case name == ".bin" && e.IsDir():
+			if err := b.copyDir(from, to); err != nil {
+				return err
+			}
+		case e.Type().IsRegular():
+			if _, err := copyPath(from, to, b.Root, b.Dir); err != nil {
+				return err
+			}
+		case strings.HasPrefix(name, ".") && e.IsDir() && name != ".pnpm" && name != ".store":
 			// Tool caches such as .vite and .cache: let the copy grow its own.
 		case e.Type()&fs.ModeSymlink != 0:
 			real, err := filepath.EvalSymlinks(from)
