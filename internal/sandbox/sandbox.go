@@ -211,7 +211,7 @@ func (b *Box) addExtra(p string) error {
 func (b *Box) copyDir(src, dst string) error {
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return err
+			return unlessGone(err)
 		}
 		rel, _ := filepath.Rel(src, path)
 		to := filepath.Join(dst, rel)
@@ -228,8 +228,17 @@ func (b *Box) copyDir(src, dst string) error {
 			return os.MkdirAll(to, 0o755)
 		}
 		_, err = copyPath(path, to, b.Root, b.Dir)
-		return err
+		return unlessGone(err)
 	})
+}
+
+// unlessGone is for files that disappear while they are copied, and for sockets and
+// pipes: the rest of the directory is still wanted.
+func unlessGone(err error) error {
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
 }
 
 func small(dir string) bool {

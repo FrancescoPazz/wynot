@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -214,6 +215,25 @@ func TestOnlyTheUserCanReadTheCopy(t *testing.T) {
 	b := box(t, d)
 	if got := gittest.Readable(t, b.tmp); len(got) > 0 {
 		t.Fatalf("others can read %q", got)
+	}
+}
+
+// Servers leave sockets and pipes in ignored directories. They cannot be copied,
+// but everything next to them can.
+func TestCopiesWhatIsNextToASocket(t *testing.T) {
+	d := t.TempDir()
+	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, d, ".gitignore", "tmp\n", "tmp/a", "a\n", "tmp/m/c", "c\n", "tmp/z", "z\n")
+	t.Chdir(d) // the path of a socket has to be short
+	for _, p := range []string{"tmp/b", "tmp/m/b"} {
+		l, err := net.Listen("unix", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+	}
+	if r := run(t, box(t, d), "cat tmp/a tmp/m/c tmp/z", "gone tmp/b"); !r.Passed || r.Output != "a\nc\nz\n" {
+		t.Fatalf("%+v", r)
 	}
 }
 
