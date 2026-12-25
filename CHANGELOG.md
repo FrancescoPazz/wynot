@@ -2,6 +2,10 @@
 
 What changes for people who use `wynot`. Version numbers follow [semantic versioning](https://semver.org): before 1.0, a new second number may change how things work.
 
+## Unreleased
+
+- **Fixed:** `wynot` stopped with an error if a file had become a directory since the command last worked, or the other way round, or if a directory had become a symbolic link. It now goes on and names the change. If taking it back would mean replacing one with the other, it does not offer `wynot undo` ([#38](https://github.com/FrancescoPazz/wynot/issues/38)).
+
 ## [0.4.0](https://github.com/FrancescoPazz/wynot/releases/tag/v0.4.0) - 2026-12-26
 
 - **Fixed:** `wynot` could overwrite your files with older versions of them, in installed packages and in ignored directories larger than 64 MB. This happened if a version that it tried had those files in it, because Git did not ignore them then: for example an `uploads` directory that you added to `.gitignore` after the command last worked, or a `vendor` directory that used to be in Git. It now leaves these directories as they are, and says so if it cannot find the change ([#34](https://github.com/FrancescoPazz/wynot/issues/34)).

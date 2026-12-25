@@ -50,6 +50,8 @@ func do(w []string) error {
 			}
 			os.Stdout.Write(b)
 		}
+	case "mkdir":
+		return os.Mkdir(w[1], 0o755)
 	case "put":
 		return os.WriteFile(w[1], []byte(w[2]+"\n"), 0o644)
 	case "rm":
@@ -360,6 +362,74 @@ func TestApplySwitchesBackAndForth(t *testing.T) {
 		}
 		if got := run(t, b, "cat a dir/f").Output; got != "now\nf\n" {
 			t.Fatalf("got %q", got)
+		}
+	}
+}
+
+// What is in the way of a file, such as build output, comes back with the directory it was in.
+func TestApplyChangesKinds(t *testing.T) {
+	d := t.TempDir()
+	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, d, ".gitignore", "local\ndist\nnode_modules\n", "conf/x", "x\n", "conf/y", "y\n", "conf/local", "mine\n", "conf/dist/o", "o\n", "conf/node_modules/pkg/i.js", "p\n", "plain", "now\n")
+	gittest.Commit(t, d)
+	before := everything(t, d)
+	b := box(t, d)
+	f := func(s string) *File { return &File{Data: []byte(s + "\n"), Mode: 0o644} }
+	const all = "cat conf/x conf/y conf/local conf/dist/o conf/node_modules/pkg/i.js plain"
+	for i, step := range []struct {
+		overlay map[string]*File
+		do      []string
+		want    string
+	}{
+		{map[string]*File{"conf": f("file"), "conf/x": nil, "conf/y": nil}, []string{"cat conf plain"}, "file\nnow\n"},
+		{map[string]*File{"conf": f("other"), "conf/x": nil, "conf/y": nil}, []string{"cat conf plain", "put conf dirty"}, "other\nnow\n"},
+		{nil, []string{all, "put conf/x dirty", "put conf/local dirty"}, "x\ny\nmine\no\np\nnow\n"},
+		{map[string]*File{"plain": nil, "plain/a": f("a"), "plain/b/c": f("c")}, []string{"cat plain/a plain/b/c conf/x conf/local", "put plain/b/made output"}, "a\nc\nx\nmine\n"},
+		{map[string]*File{"conf": f("file"), "conf/x": nil, "conf/y": nil}, []string{"cat conf plain", "rm conf", "mkdir conf", "put conf/x junk"}, "file\nnow\n"},
+		{map[string]*File{"conf": f("file"), "conf/x": nil, "conf/y": nil, "plain": nil}, []string{"cat conf"}, "file\n"},
+		{map[string]*File{"plain": nil, "plain/a": f("a")}, []string{"cat plain/a plain/b/made conf/x"}, "a\noutput\nx\n"},
+		{map[string]*File{"conf/x": nil}, []string{"gone conf/x", "cat conf/y plain"}, "y\nnow\n"},
+		{nil, []string{all}, "x\ny\nmine\no\np\nnow\n"},
+		{map[string]*File{"conf": f("file"), "conf/x": nil, "conf/y": nil}, []string{"cat conf"}, "file\n"},
+	} {
+		if err := b.Apply(step.overlay); err != nil {
+			t.Fatalf("step %d: %v", i, err)
+		}
+		if r := run(t, b, step.do...); !r.Passed || r.Output != step.want {
+			t.Fatalf("step %d: got %+v, want %q", i, r, step.want)
+		}
+	}
+	if dropped, err := b.DropOutput(); err != nil || !dropped {
+		t.Fatalf("%v %v", dropped, err)
+	}
+	if r := run(t, b, "gone conf/dist", "cat conf/x conf/local"); !r.Passed || r.Output != "x\nmine\n" {
+		t.Errorf("%+v", r)
+	}
+	if after := everything(t, d); after != before {
+		t.Errorf("before:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// A link to a directory hides nothing: what is behind it does not belong to the project.
+func TestReadStopsAtLinks(t *testing.T) {
+	d, out := t.TempDir(), t.TempDir()
+	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, out, "x", "outside\n", "sub/y", "outside\n")
+	gittest.Write(t, d, ".gitignore", "ignored*\n", "file", "1\n", "ignored-file", "1\n")
+	if err := fsx.Link(out, filepath.Join(d, "ignored")); err != nil {
+		t.Fatal(err)
+	}
+	b := box(t, d)
+	for _, p := range []string{"ignored/x", "ignored/sub/y", "ignored-file/x", "file/x", "file/sub/y"} {
+		if f, err := b.Read(p); f != nil || err != nil {
+			t.Errorf("%s: %+v %v", p, f, err)
+		}
+		top, _, _ := strings.Cut(p, "/")
+		if got := b.Fixed(p); top != "file" && got != top || top == "file" && got != "" {
+			t.Errorf("Fixed(%q) is %q: only what Git ignores has to stay", p, got)
+		}
+		if got := b.Fixed(top); got != "" {
+			t.Errorf("Fixed(%q) is %q, but it can be replaced", top, got)
 		}
 	}
 }

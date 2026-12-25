@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -61,10 +62,12 @@ type Box struct {
 	linked   []link           // what is too large to copy
 	hidden   []link           // directories in node_modules that are only there if they can be cloned
 	packages []link           // links in node_modules to other packages
-	fixed    map[string]bool  // the paths of linked and packages in the project, in lower case
+	files    []string         // ignored files, and links
+	fixed    map[string]bool  // the paths of all these but hidden in the project, in lower case; false if files
 	before   map[string]stamp // the files behind linked, when the copy was made
 
 	clones map[string]map[string]stamp // the files in every ignored path of the copy that has clones
+	aside  map[string]string           // where directories are that have made room for a file
 }
 
 type stamp struct {
@@ -94,7 +97,7 @@ func New(r *gitx.Repo) (*Box, error) {
 	}
 	// Some tools derive names from the directory, so keep the last component.
 	b := &Box{Root: r.Root, Dir: filepath.Join(tmp, filepath.Base(r.Root)), tmp: tmp,
-		overlay: map[string]*File{}, orig: map[string]*File{}, stamps: map[string]stamp{}, wrote: map[string]*File{}}
+		overlay: map[string]*File{}, orig: map[string]*File{}, stamps: map[string]stamp{}, wrote: map[string]*File{}, aside: map[string]string{}}
 	if err := b.fill(files, extra); err != nil {
 		b.Close()
 		return nil, err
@@ -219,6 +222,7 @@ func (b *Box) addExtra(p string) error {
 			b.linked = append(b.linked, link{src, dst})
 			return nil
 		}
+		b.files = append(b.files, p)
 		st, err := copyPath(src, dst, b.Root, b.Dir)
 		if err == nil && st.mode&fs.ModeIrregular == 0 { // a junction has nothing to repair
 			b.stamps[p] = st
@@ -486,6 +490,11 @@ func (b *Box) Read(p string) (*File, error) {
 	if f, ok := b.orig[p]; ok {
 		return f, nil
 	}
+	for d := path.Dir(p); d != "."; d = path.Dir(d) {
+		if fi, err := os.Lstat(filepath.Join(b.Dir, d)); err == nil && !fi.IsDir() {
+			return nil, nil // below a file there is nothing, and what is behind a link has another path
+		}
+	}
 	f, err := readFile(filepath.Join(b.Dir, p))
 	if err != nil {
 		return nil, err
@@ -592,12 +601,26 @@ func (b *Box) write(p string, f *File) error {
 	if err != nil {
 		return err
 	}
+	if fi, err := os.Lstat(full); err == nil && fi.IsDir() && f != nil && os.Remove(full) != nil {
+		// What is left in there does not belong to any version: packages, build output.
+		to := filepath.Join(b.tmp, rand.Text())
+		if err := fsx.Retry(func() error { return os.Rename(full, to) }); err != nil {
+			return err
+		}
+		if _, ok := b.aside[p]; !ok { // otherwise the command has just made this one
+			b.aside[p] = to
+		}
+	}
 	if err := fsx.Retry(func() error { return os.Remove(full) }); err != nil && !os.IsNotExist(err) && f == nil {
 		return err
 	}
 	if f == nil {
 		delete(b.stamps, p)
 		delete(b.wrote, p)
+		if from, ok := b.aside[p]; ok {
+			delete(b.aside, p)
+			return fsx.Retry(func() error { return os.Rename(from, full) })
+		}
 		// Like Git, do not leave empty directories behind.
 		for d := filepath.Dir(full); d != b.Dir && os.Remove(d) == nil; {
 			d = filepath.Dir(d)
@@ -628,6 +651,9 @@ func (b *Box) repair() error {
 		return err
 	}
 	for p, want := range b.stamps {
+		if b.isAside(p) {
+			continue
+		}
 		if have, err := stampOf(filepath.Join(b.Dir, p)); err == nil && have == want && b.asWritten(p) {
 			continue
 		}
@@ -650,6 +676,16 @@ func (b *Box) repair() error {
 	return nil
 }
 
+// isAside reports whether p is in a directory that has made room for a file.
+func (b *Box) isAside(p string) bool {
+	for d := path.Dir(p); d != "."; d = path.Dir(d) {
+		if _, ok := b.aside[d]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // asWritten checks the content of a file that we wrote ourselves. Its stamp is
 // not enough: if the command changes the file right after us, a coarse clock
 // gives both changes the same time.
@@ -668,6 +704,9 @@ func (b *Box) asWritten(p string) bool {
 
 // DropOutput deletes build output from the copy and reports whether any existed.
 func (b *Box) DropOutput() (bool, error) {
+	if err := b.Apply(nil); err != nil { // so that all of it is there
+		return false, err
+	}
 	for _, p := range b.Copied {
 		full, err := b.path(p)
 		if err == nil {

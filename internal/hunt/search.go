@@ -40,6 +40,7 @@ type narrowing struct {
 	oldFS  map[string]*sandbox.File // relative to now
 	badFS  map[string]*sandbox.File // relative to now
 	units  []unit
+	inWay  map[string][]string // changed paths that cannot exist together with another one
 }
 
 func (h *hunter) newNarrowing(good, bad version, files bool, env []state.Change) (*narrowing, error) {
@@ -67,6 +68,18 @@ func (h *hunter) newNarrowing(good, bad version, files bool, env []state.Change)
 	changes, err := h.diff(good.tree, tree)
 	if err != nil {
 		return nil, err
+	}
+	changed := map[string]bool{}
+	for _, c := range changes {
+		changed[c.Path], changed[c.OldPath] = true, true
+	}
+	s.inWay = map[string][]string{}
+	for p := range changed {
+		for d := path.Dir(p); d != "."; d = path.Dir(d) {
+			if changed[d] { // a file or a link in one version, a directory in the other
+				s.inWay[p], s.inWay[d] = append(s.inWay[p], d), append(s.inWay[d], p)
+			}
+		}
 	}
 	var fileUnits []unit
 	for _, c := range changes {
@@ -122,7 +135,7 @@ func (s *narrowing) config(undone []unit) config {
 	for _, u := range undone {
 		if u.env == nil && !u.part {
 			for _, p := range u.paths {
-				c.files[p] = s.content(s.oldFS, p)
+				s.put(c.files, p)
 			}
 		}
 	}
@@ -135,6 +148,17 @@ func (s *narrowing) config(undone []unit) config {
 		c.files[p] = &sandbox.File{Data: data, Mode: bad.Mode}
 	}
 	return c
+}
+
+// put adds the good version of a path to files, and takes away what is in its way.
+func (s *narrowing) put(files map[string]*sandbox.File, p string) {
+	f := s.content(s.oldFS, p)
+	files[p] = f
+	if f != nil {
+		for _, other := range s.inWay[p] {
+			files[other] = nil
+		}
+	}
 }
 
 // narrow reduces the units to a minimal set, in ever smaller pieces: files,
@@ -399,6 +423,8 @@ func (s *narrowing) culprits() []Culprit {
 				c.Detail = "was renamed from " + u.paths[1]
 			case old == nil:
 				c.Detail = "is new"
+			case bad == nil && slices.ContainsFunc(s.inWay[u.paths[0]], func(p string) bool { return strings.HasPrefix(p, u.paths[0]+"/") }):
+				c.Detail = "is a directory now"
 			case bad == nil:
 				c.Detail = "was deleted"
 			case old.Mode != bad.Mode:
@@ -505,7 +531,16 @@ func (s *narrowing) translate() (map[string]*sandbox.File, bool) {
 				if _, changed := s.badFS[p]; changed {
 					return nil, false // edited again later
 				}
-				out[p] = s.content(s.oldFS, p)
+				s.put(out, p)
+			}
+		}
+	}
+	for p := range s.badFS {
+		for q, f := range out {
+			if f != nil && (strings.HasPrefix(p, q+"/") || strings.HasPrefix(q, p+"/")) {
+				if now, _ := s.box.Read(p); now != nil {
+					return nil, false // something else is there now
+				}
 			}
 		}
 	}

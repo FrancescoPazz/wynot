@@ -32,6 +32,9 @@ var maxCloneFiles = 30_000
 func (b *Box) addLinked() (cloned bool, err error) {
 	b.before = b.linkedFiles()
 	b.fixed = map[string]bool{}
+	for _, p := range b.files {
+		b.fixed[strings.ToLower(path.Clean(p))] = false
+	}
 	for _, l := range slices.Concat(b.linked, b.packages) {
 		p, _ := filepath.Rel(b.Dir, l.to)
 		b.fixed[strings.ToLower(filepath.ToSlash(p))] = true
@@ -84,6 +87,9 @@ func (b *Box) addLinked() (cloned bool, err error) {
 // installing other packages: the next run would find those.
 func (b *Box) repairClones() error {
 	for p, was := range b.clones {
+		if b.isAside(p) {
+			continue
+		}
 		if now := b.listClones(p); b.sameClones(was, now) {
 			b.clones[p] = now
 			continue
@@ -151,10 +157,11 @@ func (b *Box) sameClones(was, now map[string]stamp) bool {
 // Fixed returns what p, relative to the project, belongs to if that is too large to
 // copy, and "" otherwise. An older version of the project can have other files there,
 // from before Git ignored them, but writing them would change the project itself.
+// The same goes for what was in a directory where there is an ignored file or link now.
 func (b *Box) Fixed(p string) string {
-	for ; p != "."; p = path.Dir(p) {
-		if b.fixed[strings.ToLower(p)] { // most disks ignore case
-			return p
+	for d := p; d != "."; d = path.Dir(d) {
+		if all, ok := b.fixed[strings.ToLower(d)]; ok && (all || d != p) { // most disks ignore case
+			return d
 		}
 	}
 	return ""
