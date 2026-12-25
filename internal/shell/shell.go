@@ -216,21 +216,38 @@ func Risky(line string) bool {
 
 const sensitive = `[A-Za-z0-9_-]*(?:token|secret|passw|passphrase|api_?-?key|access_?-?key|private_?-?key|credential|auth)[A-Za-z0-9_-]*`
 
-var (
-	secretAssign = regexp.MustCompile(`(?i)(\b` + sensitive + `=)("[^"]*"|'[^']*'|[^\s"']+)`)
-	secretFlag   = regexp.MustCompile(`(?i)(--?` + sensitive + `\s+)("[^"]*"|'[^']*'|[^\s"'-][^\s"']*)`)
-	secretURL    = regexp.MustCompile(`(://[^\s/:@]*:)([^\s/@]+)(@)`)
-	secretBearer = regexp.MustCompile(`(?i)(bearer\s+)([^\s"']+)`)
-	// PowerShell: $env:TOKEN = "x", -Token:x and ConvertTo-SecureString "x"
-	secretPS = regexp.MustCompile(`(?i)(\$[{a-z:]*` + sensitive + `}?\s*=\s*|\s-` + sensitive + `:|ConvertTo-SecureString\s+(?:-String\s+)?)("(?:[^"\x60]|\x60.|"")*"|'(?:[^']|'')*'|[^\s"';-][^\s"';]*)`)
+// What can follow: text in quotes, also with quotes in it, or anything without spaces.
+const (
+	double = `"(?:(?:[^"\\]|\\.)*|[^"]*)"`
+	single = `'(?:[^']|''|'\\'')*'`
+	header = `(?-i:-[A-Za-z]*H|--header)[\s=]*`
+	scheme = `:\s*(?:(?:basic|bearer|digest|token)\s+)?`
 )
+
+var secrets = []struct {
+	find *regexp.Regexp
+	with string
+}{
+	// PowerShell: $env:TOKEN = "x", -Token:x and ConvertTo-SecureString "x"
+	{regexp.MustCompile(`(?i)(\$[{a-z:]*` + sensitive + `}?\s*=\s*|\s-` + sensitive + `:|ConvertTo-SecureString\s+(?:-String\s+)?)(?:"(?:[^"\x60]|\x60.|"")*"|` + single + `|[^\s"';-][^\s"';]*)`), "${1}***"},
+	// "TOKEN=a b" and -H "Authorization: Basic abc"
+	{regexp.MustCompile(`(?i)("` + sensitive + `=|` + header + `"` + sensitive + scheme + `)` + double[1:]), `${1}***"`},
+	{regexp.MustCompile(`(?i)('` + sensitive + `=|` + header + `'` + sensitive + scheme + `)` + single[1:]), `${1}***'`},
+	// {"password": "a b"}, also within double quotes
+	{regexp.MustCompile(`(?i)("` + sensitive + `"\s*:\s*)(?:` + double + `|[^\s,}"]+)`), "${1}***"},
+	{regexp.MustCompile(`(?i)(\\"` + sensitive + `\\"\s*:\s*)(?:\\"(?:[^"\\]|\\[^"])*\\"|[^\s,}"\\]+)`), "${1}***"},
+	// TOKEN="a b" and --password "a b"
+	{regexp.MustCompile(`(?i)(\b` + sensitive + `=)(?:` + double + `|` + single + `|[^\s"'])+`), "${1}***"},
+	{regexp.MustCompile(`(?i)(--?` + sensitive + `\s+)(?:` + double + `|` + single + `|[^\s"'-])(?:` + double + `|` + single + `|[^\s"'])*`), "${1}***"},
+	{regexp.MustCompile(`(://[^\s/:@]*:)([^\s/@]+)(@)`), "${1}***${3}"},
+	{regexp.MustCompile(`(?i)(bearer\s+)([^\s"']+)`), "${1}***"},
+}
 
 // Mask hides secrets typed directly into a command.
 func Mask(line string) (masked string, changed bool) {
-	m := secretPS.ReplaceAllString(line, "${1}***")
-	m = secretAssign.ReplaceAllString(m, "${1}***")
-	m = secretFlag.ReplaceAllString(m, "${1}***")
-	m = secretURL.ReplaceAllString(m, "${1}***${3}")
-	m = secretBearer.ReplaceAllString(m, "${1}***")
+	m := line
+	for _, s := range secrets {
+		m = s.find.ReplaceAllString(m, s.with)
+	}
 	return m, m != line
 }
