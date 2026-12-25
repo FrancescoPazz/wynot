@@ -22,6 +22,7 @@ On Windows only part of the tests run for now, while [support for it](https://gi
 | `internal/state` | Everything around the code: variables, versions, packages, services |
 | `internal/store` | What is remembered between runs |
 | `internal/shell` | Hooks for zsh, bash and fish |
+| `internal/fsx` | What differs between file systems: links, permissions, files in use |
 | `internal/gittest` | Small projects for the tests |
 
 What differs between systems lives in files ending in `_unix.go` and `_windows.go`. Everything else is shared.

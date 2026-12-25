@@ -1,5 +1,3 @@
-//go:build unix
-
 package store
 
 import (
@@ -7,10 +5,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
+	"runtime"
 	"testing"
 	"time"
 
+	"github.com/FrancescoPazz/wynot/internal/gittest"
 	"github.com/FrancescoPazz/wynot/internal/gitx"
 	"github.com/FrancescoPazz/wynot/internal/state"
 )
@@ -69,16 +68,26 @@ func TestRecordRemembersPassAndFirstFailure(t *testing.T) {
 
 func TestOnlyTheUserCanRead(t *testing.T) {
 	r, home := setup(t)
+	home = filepath.Join(home, "new")
+	t.Setenv("WYNOT_HOME", home)
 	p, done := open(t, r)
 	defer done()
 	p.Record("id", Entry{}, true, &state.State{Time: time.Now()})
-	filepath.Walk(home, func(path string, fi os.FileInfo, err error) error {
-		// Git writes its objects as 0444, inside a directory nobody else can enter.
-		if path != home && !strings.Contains(path, "/objects/") && fi.Mode().Perm()&0o077 != 0 {
-			t.Errorf("%s has mode %v", path, fi.Mode())
-		}
-		return nil
-	})
+	if runtime.GOOS != "windows" { // files have no mode there
+		filepath.Walk(home, func(path string, fi os.FileInfo, err error) error {
+			if fi.Mode().Perm()&0o077 != 0 {
+				t.Errorf("%s has mode %v", path, fi.Mode())
+			}
+			return nil
+		})
+	}
+	// Git gives its own files the usual permissions, but inside a directory nobody else can enter.
+	if _, err := r.Snapshot(); err != nil {
+		t.Fatal(err)
+	}
+	if got := gittest.Readable(t, home); len(got) > 0 {
+		t.Errorf("others can read %q", got)
+	}
 }
 
 func TestDamagedHistoryStartsOver(t *testing.T) {
@@ -99,6 +108,18 @@ func TestOneAtATime(t *testing.T) {
 	defer done()
 	if _, _, err := OpenProject(r); !errors.Is(err, ErrBusy) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+func TestDir(t *testing.T) {
+	t.Setenv("WYNOT_HOME", "")
+	t.Setenv("XDG_DATA_HOME", "")
+	want := filepath.Join(os.Getenv("HOME"), ".local", "share", "wynot")
+	if runtime.GOOS == "windows" {
+		want = filepath.Join(os.Getenv("LOCALAPPDATA"), "wynot")
+	}
+	if got, err := Dir(); got != want || err != nil {
+		t.Errorf("got %q %v, want %q", got, err, want)
 	}
 }
 

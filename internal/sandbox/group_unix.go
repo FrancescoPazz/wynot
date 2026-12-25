@@ -7,8 +7,16 @@ import (
 	"syscall"
 )
 
-// ownGroup makes a command start in a process group of its own.
-func ownGroup(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
+// group is a command and everything it starts, so that all of it can be stopped.
+type group struct{ cmd *exec.Cmd }
 
-// killGroup stops a command and everything it started.
-func killGroup(cmd *exec.Cmd) error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+func newGroup(cmd *exec.Cmd) (*group, error) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	return &group{cmd}, nil
+}
+
+func (g *group) start() error { return g.cmd.Start() }
+
+func (g *group) kill() error { return syscall.Kill(-g.cmd.Process.Pid, syscall.SIGKILL) }
+
+func (g *group) close() {}

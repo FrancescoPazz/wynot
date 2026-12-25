@@ -20,6 +20,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/FrancescoPazz/wynot/internal/fsx"
 )
 
 // MaxUntracked is the largest untracked file whose content is snapshotted.
@@ -48,7 +50,7 @@ var ErrNoProject = errors.New("not inside a project (no Git repository or build 
 
 // Find locates the project that contains dir.
 func Find(dir string) (*Repo, error) {
-	dir, err := filepath.EvalSymlinks(dir)
+	dir, err := fsx.Real(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +63,7 @@ func Find(dir string) (*Repo, error) {
 			if !filepath.IsAbs(common) {
 				common = filepath.Join(dir, common)
 			}
-			root, err := filepath.EvalSymlinks(l[0])
+			root, err := fsx.Real(l[0])
 			if err != nil {
 				return nil, err
 			}
@@ -69,7 +71,7 @@ func Find(dir string) (*Repo, error) {
 		}
 	}
 	home, _ := os.UserHomeDir()
-	home, _ = filepath.EvalSymlinks(home)
+	home, _ = fsx.Real(home)
 	for d := dir; d != home && d != filepath.Dir(d); d = filepath.Dir(d) {
 		for _, m := range manifests {
 			if _, err := os.Stat(filepath.Join(d, m)); err == nil {
@@ -116,7 +118,8 @@ func cleanEnv() []string {
 
 func (r *Repo) command(args ...string) *exec.Cmd {
 	base := []string{"-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.safecrlf=false",
-		"-c", "core.quotePath=false", "-c", "core.bare=false", "-c", "advice.addEmbeddedRepo=false"}
+		"-c", "core.quotePath=false", "-c", "core.bare=false", "-c", "advice.addEmbeddedRepo=false",
+		"-c", "core.longpaths=true"} // without it, Git on Windows leaves out files with long paths
 	cmd := exec.Command("git", append(base, args...)...)
 	cmd.Dir = r.Root
 	cmd.Env = append(cleanEnv(),
@@ -459,5 +462,5 @@ func copyFile(from, to string) error {
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, to)
+	return fsx.Retry(func() error { return os.Rename(tmp, to) })
 }

@@ -5,6 +5,7 @@ package sandbox
 
 import (
 	"bytes"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"io/fs"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/FrancescoPazz/wynot/internal/fsx"
 	"github.com/FrancescoPazz/wynot/internal/gitx"
 	"github.com/FrancescoPazz/wynot/internal/state"
 )
@@ -74,11 +76,12 @@ func New(r *gitx.Repo) (*Box, error) {
 		return nil, err
 	}
 	removeStale()
-	tmp, err := os.MkdirTemp("", "wynot-")
-	if err != nil {
+	// Private, because the copy has .env files in it.
+	tmp := filepath.Join(os.TempDir(), "wynot-"+rand.Text()[:12])
+	if err := fsx.MkdirPrivate(tmp); err != nil {
 		return nil, err
 	}
-	if tmp, err = filepath.EvalSymlinks(tmp); err != nil {
+	if tmp, err = fsx.Real(tmp); err != nil {
 		return nil, err
 	}
 	// Some tools derive names from the directory, so keep the last component.
@@ -103,7 +106,8 @@ func removeStale() {
 
 // Close deletes the copy. Links into the project are removed, not followed.
 func (b *Box) Close() error {
-	if err := os.RemoveAll(b.tmp); err == nil {
+	remove := func() error { return os.RemoveAll(b.tmp) }
+	if err := fsx.Retry(remove); err == nil {
 		return nil
 	}
 	// Some tools make directories read-only.
@@ -113,7 +117,7 @@ func (b *Box) Close() error {
 		}
 		return nil
 	})
-	return os.RemoveAll(b.tmp)
+	return remove()
 }
 
 func (b *Box) fill(files, extra []string) error {
@@ -180,23 +184,23 @@ func (b *Box) addExtra(p string) error {
 		return nil
 	case !fi.IsDir():
 		if fi.Size() > maxCopyFile {
-			return os.Symlink(src, dst)
+			return fsx.Link(src, dst)
 		}
 		st, err := copyPath(src, dst, b.Root, b.Dir)
-		if err == nil {
+		if err == nil && st.mode&fs.ModeIrregular == 0 { // a junction has nothing to repair
 			b.stamps[p] = st
 		}
 		return err
 	case base == "node_modules":
 		return b.linkNodeModules(src, dst)
 	case gitx.IsDependencyDir(p):
-		return os.Symlink(src, dst)
+		return fsx.Link(src, dst)
 	case !small(src):
 		if gitx.IsOutputDir(p) {
 			b.Left = append(b.Left, p)
 			return nil
 		}
-		return os.Symlink(src, dst)
+		return fsx.Link(src, dst)
 	}
 	if gitx.IsOutputDir(p) {
 		b.Copied = append(b.Copied, p)
@@ -282,19 +286,19 @@ func (b *Box) linkNodeModules(src, dst string) error {
 			}
 		case strings.HasPrefix(name, ".") && e.IsDir() && name != ".pnpm" && name != ".store":
 			// Tool caches such as .vite and .cache: let the copy grow its own.
-		case e.Type()&fs.ModeSymlink != 0:
-			real, err := filepath.EvalSymlinks(from)
+		case fsx.IsLink(from, e.Type()):
+			real, err := fsx.Real(from)
 			if err != nil {
 				continue // dangling
 			}
-			if rel, ok := inside(b.Root, real); ok && !gitx.InDir(rel, []string{"node_modules"}) {
+			if rel, ok := inside(b.Root, real); ok && !gitx.InDir(filepath.ToSlash(rel), []string{"node_modules"}) {
 				real = filepath.Join(b.Dir, rel)
 			}
-			if err := os.Symlink(real, to); err != nil {
+			if err := fsx.Link(real, to); err != nil {
 				return err
 			}
 		default:
-			if err := os.Symlink(from, to); err != nil {
+			if err := fsx.Link(from, to); err != nil {
 				return err
 			}
 		}
@@ -304,7 +308,7 @@ func (b *Box) linkNodeModules(src, dst string) error {
 
 func inside(root, p string) (rel string, ok bool) {
 	rel, err := filepath.Rel(root, p)
-	return rel, err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, "../")
+	return rel, err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 var quoted = regexp.MustCompile(`['"](/[^'"]+)['"]`)
@@ -351,7 +355,7 @@ func (b *Box) findEditableInstalls(extra []string) {
 	}
 }
 
-// copyPath copies a regular file or symbolic link with its mode and mtime.
+// copyPath copies a regular file or a link with its mode and mtime.
 func copyPath(src, dst, root, copyRoot string) (stamp, error) {
 	fi, err := os.Lstat(src)
 	if err != nil {
@@ -360,7 +364,7 @@ func copyPath(src, dst, root, copyRoot string) (stamp, error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return stamp{}, err
 	}
-	if fi.Mode()&fs.ModeSymlink != 0 {
+	if fsx.IsLink(src, fi.Mode()) {
 		target, err := os.Readlink(src)
 		if err != nil {
 			return stamp{}, err
@@ -368,7 +372,11 @@ func copyPath(src, dst, root, copyRoot string) (stamp, error) {
 		if rel, ok := inside(root, target); ok && filepath.IsAbs(target) {
 			target = filepath.Join(copyRoot, rel)
 		}
-		if err := os.Symlink(target, dst); err != nil {
+		link := os.Symlink
+		if fi.Mode()&fs.ModeSymlink == 0 {
+			link = fsx.Link // a junction
+		}
+		if err := link(target, dst); err != nil {
 			return stamp{}, err
 		}
 		return stampOf(dst)
@@ -493,7 +501,7 @@ func (b *Box) paths(overlay map[string]*File) []string {
 
 func (b *Box) write(p string, f *File) error {
 	full := filepath.Join(b.Dir, p)
-	if err := os.Remove(full); err != nil && !os.IsNotExist(err) && f == nil {
+	if err := fsx.Retry(func() error { return os.Remove(full) }); err != nil && !os.IsNotExist(err) && f == nil {
 		return err
 	}
 	if f == nil {
@@ -564,7 +572,7 @@ func (b *Box) asWritten(p string) bool {
 // DropOutput deletes build output from the copy and reports whether any existed.
 func (b *Box) DropOutput() (bool, error) {
 	for _, p := range b.Copied {
-		if err := os.RemoveAll(filepath.Join(b.Dir, p)); err != nil {
+		if err := fsx.Retry(func() error { return os.RemoveAll(filepath.Join(b.Dir, p)) }); err != nil {
 			return false, err
 		}
 	}
