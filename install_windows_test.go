@@ -32,8 +32,12 @@ func scan(dir, suffix string) (stop func() (held int)) {
 			deeper, _ := filepath.Glob(filepath.Join(strings.ReplaceAll(dir, "[", "?"), "*", "*", "*"+suffix))
 			for _, p := range append(found, deeper...) {
 				name, _ := syscall.UTF16PtrFromString(p)
-				// Others can read it, but not write, move or delete it. It fails while the file is being written.
-				if h, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, 0, 0); err == nil {
+				// Others can read it, but not write, move or delete it.
+				h, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, 0, 0)
+				for end := time.Now().Add(time.Second); err == syscall.Errno(32) && time.Now().Before(end); { // it is being written: be there first when that ends
+					h, err = syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, 0, 0)
+				}
+				if err == nil {
 					time.Sleep(time.Second)
 					syscall.CloseHandle(h)
 					n++

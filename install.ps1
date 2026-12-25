@@ -25,7 +25,11 @@
     if ($want -ne $got) { throw 'install: the download is damaged: checksum mismatch' }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::ExtractToDirectory("$tmp\$file", "$tmp\new")
+    # Not with ExtractToDirectory, which opens the new file twice. A virus scanner can be there in between.
+    [void][IO.Directory]::CreateDirectory("$tmp\new")
+    $zip = [IO.Compression.ZipFile]::OpenRead("$tmp\$file")
+    $out = [IO.File]::Create("$tmp\new\wynot.exe")
+    try { $zip.GetEntry('wynot.exe').Open().CopyTo($out) } finally { $out.Dispose(); $zip.Dispose() }
     $version = & "$tmp\new\wynot.exe" --version # before the old one is touched
     [void][IO.Directory]::CreateDirectory($bin)
     # A program that is running cannot be replaced, but it can be renamed.
