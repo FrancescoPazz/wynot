@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,8 +72,20 @@ type project struct {
 	env []string
 }
 
+// seeSources makes Go run the tests again when the program has changed. Otherwise it
+// repeats the last result, because it only knows about files that a test looks at.
+var seeSources = sync.OnceFunc(func() {
+	for _, pattern := range []string{"*.go", "internal/*/*"} {
+		files, _ := filepath.Glob(pattern)
+		for _, f := range files {
+			os.Stat(f)
+		}
+	}
+})
+
 func newProject(t *testing.T, script string) *project {
 	t.Helper()
+	seeSources()
 	root := t.TempDir()
 	p := &project{T: t, dir: filepath.Join(root, "app"), env: append(os.Environ(),
 		"WYNOT_HOME="+filepath.Join(root, "data"), "TMPDIR="+filepath.Join(root, "tmp"), "TEMP="+filepath.Join(root, "tmp"), "TMP="+filepath.Join(root, "tmp"),
