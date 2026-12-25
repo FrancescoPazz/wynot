@@ -6,6 +6,8 @@ You need Go 1.25 or later and Git. There are no other dependencies, and it shoul
 
 The shell hook tests also want `python3`, and skip the shells you do not have.
 
+On Windows only part of the tests run for now, while [support for it](https://github.com/FrancescoPazz/wynot/issues/1) is being written.
+
 **wynot blamed the wrong thing?** That is the most useful bug report there is. Please include what it printed and, if you can, a repository where it happens.
 
 ## Finding your way around
@@ -20,6 +22,7 @@ The shell hook tests also want `python3`, and skip the shells you do not have.
 | `internal/state` | Everything around the code: variables, versions, packages, services |
 | `internal/store` | What is remembered between runs |
 | `internal/shell` | Hooks for zsh, bash and fish |
+| `internal/gittest` | Small projects for the tests |
 
 What differs between systems lives in files ending in `_unix.go` and `_windows.go`. Everything else is shared.
 

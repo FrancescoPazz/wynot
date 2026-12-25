@@ -1,14 +1,18 @@
 package state
 
 import (
+	"bytes"
+	"compress/zlib"
 	"encoding/json"
+	"io"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/FrancescoPazz/wynot/internal/gittest"
 	"github.com/FrancescoPazz/wynot/internal/gitx"
 )
 
@@ -23,13 +27,9 @@ func find(cs []Change, name string) *Change {
 
 func TestCaptureNeverKeepsValues(t *testing.T) {
 	d := t.TempDir()
-	script := `git init -q && echo .env > .gitignore && echo local.json >> .gitignore &&
-		echo 'API_TOKEN="hunter2-dotenv"' > .env && echo '{"p":"hunter2-ignored"}' > local.json && echo x > a`
-	cmd := exec.Command("sh", "-ec", script)
-	cmd.Dir = d
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
+	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, d, ".gitignore", ".env\nlocal.json\n", ".env", "API_TOKEN=\"hunter2-dotenv\"\n",
+		"local.json", "{\"p\":\"hunter2-ignored\"}\n", "a", "x\n")
 	t.Setenv("MY_SECRET_TOKEN", "hunter2-env")
 	t.Setenv("DATABASE_URL", "postgres://u:hunter2-url@h/db")
 	r, err := gitx.Find(d)
@@ -51,25 +51,43 @@ func TestCaptureNeverKeepsValues(t *testing.T) {
 	if s.Env["MY_SECRET_TOKEN"].Hash == "" || s.Dotenv[".env"]["API_TOKEN"] == "" || s.Ignored["local.json"] == "" {
 		t.Fatalf("missing entries: %s", b)
 	}
-	// Nor may the content end up in the private object store.
-	out, _ := exec.Command("sh", "-c", `find "$0" -type f | sed 's/.*objects.//; s,/,,' | grep -E '^[0-9a-f]{40}$' | while read o; do GIT_OBJECT_DIRECTORY="$0/objects" git -C "$1" cat-file -p $o; done`, private, d).CombinedOutput()
-	if strings.Contains(string(out), "hunter2") {
-		t.Fatal("a secret file was copied to the object store")
-	}
-	if !strings.Contains(string(out), "a\n") && !strings.Contains(string(out), "\ta") {
-		t.Fatalf("the check itself is broken: %s", out)
+	// Nor may the content end up in the private object store. Git compresses what it keeps there.
+	seen := false
+	err = filepath.WalkDir(private, func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if z, err := zlib.NewReader(bytes.NewReader(b)); err == nil {
+			plain, err := io.ReadAll(z)
+			if err != nil {
+				return err
+			}
+			b = append(b, plain...)
+		}
+		if bytes.Contains(b, []byte("hunter2")) {
+			t.Errorf("a secret file was copied to %s", p)
+		}
+		seen = seen || bytes.HasSuffix(b, []byte("blob 2\x00x\n"))
+		return nil
+	})
+	if err != nil || !seen {
+		t.Fatalf("the check itself is broken: it did not find the content of \"a\" (%v)", err)
 	}
 }
 
 func TestEnvDiff(t *testing.T) {
-	h := hasher([]byte("k"))
-	old := &State{Env: captureEnv([]string{"PATH=/a:/b", "NODE_ENV=test", "TOKEN=1", "GONE=1", "SHLVL=1"}, h)}
-	now := &State{Env: captureEnv([]string{"PATH=/a:/c:/a", "NODE_ENV=production", "TOKEN=2", "NEW=1", "SHLVL=2"}, h)}
+	h, sep := hasher([]byte("k")), string(os.PathListSeparator)
+	old := &State{Env: captureEnv([]string{"PATH=/a" + sep + "/b", "NODE_ENV=test", "TOKEN=1", "GONE=1", "SHLVL=1"}, h)}
+	now := &State{Env: captureEnv([]string{"PATH=/a" + sep + "/c" + sep + "/a", "NODE_ENV=production", "TOKEN=2", "NEW=1", "SHLVL=2"}, h)}
 	d := Diff(old, now)
 	if len(d) != 5 {
 		t.Fatalf("got %+v", d)
 	}
-	if c := find(d, "PATH"); c.Detail != "+/c  −/b" || !c.CanUndo || *c.OldText != "/a:/b" {
+	if c := find(d, "PATH"); c.Detail != "+/c  −/b" || !c.CanUndo || *c.OldText != "/a"+sep+"/b" {
 		t.Errorf("PATH: %+v", c)
 	}
 	if c := find(d, "NODE_ENV"); c.Detail != `"test" → "production"` || !c.CanUndo {
