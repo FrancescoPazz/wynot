@@ -220,7 +220,7 @@ func TestNoticesChangesInWhatIsLinked(t *testing.T) {
 	if err := fsx.Link(filepath.Join(d, "node_modules/.bun/lib@1/node_modules/lib"), filepath.Join(d, "node_modules/lib")); err != nil {
 		t.Fatal(err)
 	}
-	change := []string{"put node_modules/pkg/i.js q", "rm node_modules/pkg/old.js", "put node_modules/@org/lib/new.js x", "put node_modules/lib/i.js q", "put node_modules/.prisma/client/i.js q", "put .venv/lib/x.py dirty", "put uploads/deep/u dirty"}
+	change := []string{"put node_modules/pkg/i.js q", "rm node_modules/pkg/old.js", "put node_modules/@org/lib/new.js x", "put node_modules/lib/i.js q", "put .venv/lib/x.py dirty", "put uploads/deep/u dirty"}
 	want := []string{".venv/lib/x.py", "node_modules/.bun/lib@1/node_modules/lib/i.js", "node_modules/.prisma/client/i.js", "node_modules/@org/lib/new.js", "node_modules/pkg/i.js", "node_modules/pkg/old.js", "uploads/deep/u"}
 	if runtime.GOOS != "windows" { // which copies files of any size
 		gittest.Write(t, d, "huge", "")
@@ -229,7 +229,7 @@ func TestNoticesChangesInWhatIsLinked(t *testing.T) {
 	}
 	b := box(t, d)
 	b.Watch()
-	if r := run(t, b, "put a dirty", "put node_modules/.package-lock.json dirty", "rm node_modules/other", "gone node_modules/.vite", "put .venv/lib/__pycache__/x.pyc dirty"); !r.Passed {
+	if r := run(t, b, "put a dirty", "put node_modules/.package-lock.json dirty", "rm node_modules/other", "gone node_modules/.vite", "gone node_modules/.prisma", "put .venv/lib/__pycache__/x.pyc dirty"); !r.Passed {
 		t.Fatalf("%+v", r)
 	}
 	if got := b.Changed(); len(got) > 0 {
@@ -238,6 +238,7 @@ func TestNoticesChangesInWhatIsLinked(t *testing.T) {
 	if r := run(t, b, change...); !r.Passed {
 		t.Fatalf("%+v", r)
 	}
+	gittest.Write(t, d, "node_modules/.prisma/client/i.js", "q\n") // as a package does that knows its real path
 	if got := b.Changed(); !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
