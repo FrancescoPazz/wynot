@@ -249,7 +249,7 @@ func explain(ctx context.Context, o options) (int, error) {
 	c := sandbox.Command{Line: e.Command, Shell: e.Shell}
 	if e.Shell == "" || e.Shell == "/bin/sh" {
 		c.Shell = userShell()
-	} else if path, err := exec.LookPath(e.Shell); err == nil {
+	} else if path, err := findShell(e.Shell); err == nil {
 		c.Shell = path
 	}
 	if w, ok := shell.Words(e.Command); ok && len(w) > 0 && wordsAgree(e.Shell) {

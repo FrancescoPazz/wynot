@@ -2,7 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -21,6 +23,27 @@ func interrupt(cmd *exec.Cmd) error {
 		return err
 	}
 	return nil
+}
+
+// Windows has a bash.exe that starts WSL, where a command would find other programs.
+func TestFindsTheBashOfGit(t *testing.T) {
+	wsl := t.TempDir()
+	if err := os.WriteFile(filepath.Join(wsl, "bash.bat"), []byte("@echo Linux\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wsl+";"+filepath.Dir(git)) // as in PowerShell: no ls, no grep
+	path, err := findShell("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(path, "-c", "uname -s && command -v grep").CombinedOutput()
+	if err != nil || strings.HasPrefix(string(out), "Linux") {
+		t.Fatalf("%s: %s %v", path, out, err)
+	}
 }
 
 // A line in quotes is for the shell it was typed in, and batch files such as

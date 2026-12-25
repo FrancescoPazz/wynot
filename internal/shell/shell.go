@@ -179,7 +179,7 @@ var interactive = []string{"python", "python3", "ipython", "node", "irb", "iex",
 // Worth reports whether a command's success is worth remembering.
 func Worth(line string) bool {
 	name, rest := program(line)
-	if name[0:min(1, len(name))] == "$" && len(rest) == 0 { // $x shows a variable in PowerShell
+	if strings.HasPrefix(name, "$") && len(rest) == 0 { // $x shows a variable in PowerShell
 		return false
 	}
 	is := func(w string) bool { return strings.EqualFold(w, name) }

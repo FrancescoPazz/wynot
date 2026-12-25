@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"unsafe"
@@ -34,6 +35,18 @@ func userShell() string {
 		}
 	}
 	return "cmd"
+}
+
+// findShell prefers the bash of Git: the one of Windows starts WSL, which has other
+// programs. The one in "bin" also finds ls, grep and the like, as in Git Bash.
+func findShell(name string) (string, error) {
+	if name == "bash" || name == "sh" {
+		dir, _ := exec.Command("git", "--exec-path").Output()
+		if path, err := exec.LookPath(filepath.Join(strings.TrimSpace(string(dir)), "../../../bin", name)); err == nil {
+			return path, nil
+		}
+	}
+	return exec.LookPath(name)
 }
 
 // detach lets a command outlive the shell that started us. It gets a hidden

@@ -26,7 +26,8 @@ func TestPowerShellHook(t *testing.T) {
 			}
 			p.env = append(p.env, "WYNOT_SELF="+self, "NO_COLOR=1")
 			run := func(lines ...string) string {
-				start := []string{`function prompt { "P[$?]> " }`, `& $env:WYNOT_SELF init ` + name + ` | Out-String | Invoke-Expression`}
+				load := `& $env:WYNOT_SELF init ` + name + ` | Out-String | Invoke-Expression`
+				start := []string{`function prompt { "P[$?]> " }`, load, load, "Set-StrictMode -Version Latest"}
 				cmd := exec.Command(name, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass")
 				cmd.Dir, cmd.Env = p.dir, p.env
 				cmd.Stdin = strings.NewReader(strings.Join(append(start, lines...), "\r\n") + "\r\nexit 0\r\n")
