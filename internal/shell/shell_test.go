@@ -2,6 +2,7 @@ package shell
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -67,10 +68,44 @@ func TestMask(t *testing.T) {
 		`x postgres://u:pw@h/db`:               `x postgres://u:***@h/db`,
 		`x -H "Authorization: Bearer abc.def"`: `x -H "Authorization: Bearer ***"`,
 		`PORT=3000 npm test -- --watch=false`:  `PORT=3000 npm test -- --watch=false`,
+		// Secrets with spaces and quotes in them.
+		`env "API_TOKEN=it's b" x`:               `env "API_TOKEN=***" x`,
+		`env 'API_TOKEN=a "b' x`:                 `env 'API_TOKEN=***' x`,
+		`TOKEN="a\" b" x`:                        `TOKEN=*** x`,
+		`TOKEN=a"b c"'d e'f x`:                   `TOKEN=*** x`,
+		`x --password 'it'\''s it' y`:            `x --password *** y`,
+		`x --password="a b" y`:                   `x --password=*** y`,
+		`set "TOKEN=C:\a b\" & x`:                `set "TOKEN=***" & x`,
+		`x -H "X-Api-Key: a b" y`:                `x -H "X-Api-Key: ***" y`,
+		`curl -sH "X-Api-Key: a b" y`:            `curl -sH "X-Api-Key: ***" y`,
+		`x -path "auth: a b"`:                    `x -path "auth: a b"`,
+		`x --header='Authorization: Basic a=='`:  `x --header='Authorization: Basic ***'`,
+		`x -d '{"user":"u","password": "a b"}'`:  `x -d '{"user":"u","password": ***}'`,
+		`x -d "{\"token\":\"a b\",\"n\":1}"`:     `x -d "{\"token\":***,\"n\":1}"`,
+		`jest -t "auth: logs in" "token expiry"`: `jest -t "auth: logs in" "token expiry"`,
 	} {
 		got, changed := Mask(in)
 		if got != want || changed != (in != want) {
 			t.Errorf("Mask(%q) = %q %v", in, got, changed)
+		}
+	}
+}
+
+func TestMaskWhateverTheQuotes(t *testing.T) {
+	odd := []string{"", " ", "'", `"`, `\`, `\"`, "$", ";", "`", "''", "-", "=", "{"}
+	for _, a := range odd {
+		for _, b := range odd {
+			for _, c := range odd {
+				secret := a + "hunter" + b + "hunter" + c + "hunter"
+				for _, args := range [][]string{{"env", "API_TOKEN=" + secret, "x"}, {"x", "--password", secret}, {"x", "--password=" + secret}, {"x", "-H", "X-Api-Key: " + secret}} {
+					if args[1] == "--password" && a == "-" {
+						continue // looks like the next option
+					}
+					if m, _ := Mask(Join(args)); strings.Contains(m, "hunter") {
+						t.Errorf("%s\n-> %s", Join(args), m)
+					}
+				}
+			}
 		}
 	}
 }
