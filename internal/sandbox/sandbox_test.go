@@ -208,7 +208,7 @@ func TestTheProjectIsNeverModified(t *testing.T) {
 	}
 }
 
-// Installed packages and large directories are links, so a command can change the real ones.
+// Installed packages and large directories are mostly links, so a command can change the real ones.
 func TestNoticesChangesInWhatIsLinked(t *testing.T) {
 	d := t.TempDir()
 	gittest.Git(t, d, "init", "-q")
@@ -222,20 +222,26 @@ func TestNoticesChangesInWhatIsLinked(t *testing.T) {
 	}
 	change := []string{"put node_modules/pkg/i.js q", "rm node_modules/pkg/old.js", "put node_modules/@org/lib/new.js x", "put node_modules/lib/i.js q", "put .venv/lib/x.py dirty", "put uploads/deep/u dirty"}
 	want := []string{".venv/lib/x.py", "node_modules/.bun/lib@1/node_modules/lib/i.js", "node_modules/.prisma/client/i.js", "node_modules/@org/lib/new.js", "node_modules/pkg/i.js", "node_modules/pkg/old.js", "uploads/deep/u"}
-	if runtime.GOOS != "windows" { // which copies files of any size
+	if runtime.GOOS == "linux" { // the others copy files of any size
 		gittest.Write(t, d, "huge", "")
 		os.Truncate(filepath.Join(d, "huge"), maxCopyFile+1)
 		change, want = append(change, "put huge x"), slices.Insert(want, 1, "huge")
 	}
 	b := box(t, d)
-	b.Watch()
-	if r := run(t, b, "put a dirty", "put node_modules/.package-lock.json dirty", "rm node_modules/other", "gone node_modules/.vite", "gone node_modules/.prisma", "put .venv/lib/__pycache__/x.pyc dirty"); !r.Passed {
+	if r := run(t, b, "put a dirty", "put node_modules/.package-lock.json dirty", "rm node_modules/other", "gone node_modules/.vite", "put .venv/lib/__pycache__/x.pyc dirty"); !r.Passed {
 		t.Fatalf("%+v", r)
 	}
 	if got := b.Changed(); len(got) > 0 {
 		t.Fatalf("nothing in the project has changed, but got %q", got)
 	}
-	if r := run(t, b, change...); !r.Passed {
+	if runtime.GOOS == "darwin" { // the copy has its own, but a script that knows the path can still change these
+		t.Chdir(d)
+		for _, step := range change {
+			if err := do(strings.Fields(step)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	} else if r := run(t, b, append(change, "gone node_modules/.prisma")...); !r.Passed {
 		t.Fatalf("%+v", r)
 	}
 	gittest.Write(t, d, "node_modules/.prisma/client/i.js", "q\n") // as a package does that knows its real path
