@@ -50,6 +50,7 @@ const (
 	Flaky          Status = "flaky"               // same input, different outcome
 	NoBaseline     Status = "no_working_version"  // nothing that works was found
 	NothingChanged Status = "nothing_has_changed" // identical to when it worked
+	ProjectChanged Status = "project_changed"     // stopped, because Changed is not in the copy
 )
 
 // Culprit is one change that has to be undone for the command to pass.
@@ -86,6 +87,9 @@ type Result struct {
 	// the project passes either.
 	NeverPassed bool `json:"never_passed,omitempty"`
 
+	// Changed lists files that the copy only has links to, and that changed.
+	Changed []string `json:"changed,omitempty"`
+
 	Runs    int     `json:"runs"`
 	Seconds float64 `json:"seconds"`
 
@@ -108,6 +112,8 @@ type Options struct {
 	MaxRuns  int
 	Timeout  time.Duration                       // for one run; 0 means to go by how long the first one takes
 	RunAgain func(context.Context) (passed bool) // in the real project
+
+	AllowChanges bool // go on if files change that the copy only has links to
 }
 
 // The first run in the copy often has to build everything from scratch.
@@ -134,6 +140,11 @@ type hunter struct {
 
 var errGone = errors.New("the recorded files are no longer available")
 
+// changedError stops the search, because running the command again could do more damage.
+type changedError []string
+
+func (e changedError) Error() string { return "the project changed: " + strings.Join(e, ", ") }
+
 // Hunt runs the search. A non-nil error means it was interrupted or could not
 // be carried out; anything learned about the failure itself is in the Result.
 func Hunt(ctx context.Context, r *gitx.Repo, o Options, rep Reporter) (*Result, error) {
@@ -147,12 +158,19 @@ func Hunt(ctx context.Context, r *gitx.Repo, o Options, rep Reporter) (*Result, 
 		h.timeout = firstTimeout
 	}
 	defer box.Close()
+	if !o.AllowChanges {
+		box.Watch()
+	}
 
 	res, err := h.hunt(ctx)
 	if err == nil && res.Status == Found {
 		if tests := onlyTests(res.Culprits); tests != nil {
 			res, err = h.behindTests(ctx, res, tests)
 		}
+	}
+	var changed changedError
+	if errors.As(err, &changed) {
+		res, err = &Result{Status: ProjectChanged, Changed: changed}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -226,6 +244,9 @@ func (h *hunter) probe(ctx context.Context, c config, done func(ddmin.Outcome, t
 		c.env = os.Environ()
 	}
 	r, err := h.box.Run(ctx, h.Command, h.Dir, c.env, h.timeout)
+	if changed := h.box.Changed(); len(changed) > 0 {
+		return ddmin.Other, changedError(changed)
+	}
 	if err != nil {
 		return ddmin.Other, err
 	}

@@ -48,6 +48,19 @@ func (p *Printer) Report(r *hunt.Result, command string, canUndo bool) {
 	case hunt.Flaky:
 		p.Line("%s", p.Bold("This one is flaky."))
 		p.Line("%s passed and failed on exactly the same files, so no change is to blame.", cmd)
+	case hunt.ProjectChanged:
+		p.Line("%s", p.Bold("I stopped, because files of your project changed."))
+		p.Line("These are different after running %s:", cmd)
+		for _, f := range r.Changed[:min(len(r.Changed), 8)] {
+			p.Line("  %s", p.Cyan(f))
+		}
+		if n := len(r.Changed) - 8; n > 0 {
+			p.Line("  %s", p.Dim("and "+Plural(n, "other file")))
+		}
+		p.Line("Installed packages and large ignored directories are too big to copy, so the copy")
+		p.Line("has links to the real ones. I cannot put these files back. If they are packages,")
+		p.Line("install them again, and leave the step that changes them out of the command.")
+		p.Line("If another program changed them, or you do not mind, add %s.", p.Cyan("--allow-changes"))
 	case hunt.NoBaseline:
 		p.Line("%s", p.Bold("I could not find a version that works."))
 		if len(r.Tried) > 0 {

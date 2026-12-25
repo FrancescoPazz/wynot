@@ -632,6 +632,20 @@ func TestSlowFirstRun(t *testing.T) {
 	p.expect(r, log, hunt.Found, "a.txt:1")
 }
 
+func TestStopsWhenInstalledPackagesChange(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, checker+`echo node_modules > .gitignore; mkdir -p node_modules/pkg; echo 1 > node_modules/pkg/i.js; echo 1 > a.txt
+		git add .; git commit -qm 1; echo BUG > a.txt`)
+	const line = "[ -e .git ] || echo x >> node_modules/pkg/i.js; ./check.sh"
+	r, log := p.wynot(line)
+	p.expect(r, log, hunt.ProjectChanged)
+	if r.Runs != 1 || !slices.Equal(r.Changed, []string{"node_modules/pkg/i.js"}) || !strings.Contains(log, "node_modules/pkg/i.js") || !strings.Contains(log, "--allow-changes") {
+		t.Fatalf("%+v\n%s", r, log)
+	}
+	r, log = p.wynot("--allow-changes", "sh", "-c", line)
+	p.expect(r, log, hunt.Found, "a.txt:1")
+}
+
 func TestTimeout(t *testing.T) {
 	t.Parallel()
 	p := newProject(t, `echo 1 > f; echo 1 > g; git add .; git commit -qm 1; echo 2 > f; echo 2 > g`)

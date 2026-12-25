@@ -39,10 +39,12 @@ Options, before the command:
   --keep <path>        leave this file as it is now, for example a new test
   --max-runs <n>       stop after this many runs (default 200)
   --timeout <time>     give up on a single run after this long, for example 2m
+  --allow-changes      go on if the command changes installed packages
   --yes                do not ask, even if the command looks risky to repeat
   --json               print the result as JSON on standard output
 
-Your project is only read. Every attempt happens in a throwaway copy.
+Every attempt happens in a throwaway copy of your project. Installed packages and
+large ignored directories are not copied: wynot stops if the command changes them.
 `
 
 type list []string
@@ -57,6 +59,7 @@ type options struct {
 	timeout time.Duration
 	yes     bool
 	json    bool
+	allow   bool
 }
 
 func main() {
@@ -93,6 +96,7 @@ func run(args []string) (int, error) {
 	fs.BoolVar(&o.yes, "yes", false, "")
 	fs.BoolVar(&o.yes, "y", false, "")
 	fs.BoolVar(&o.json, "json", false, "")
+	fs.BoolVar(&o.allow, "allow-changes", false, "")
 	showVersion := fs.Bool("version", false, "")
 	err := fs.Parse(args)
 	if errors.Is(err, flag.ErrHelp) {

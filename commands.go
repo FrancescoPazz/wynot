@@ -161,7 +161,7 @@ func runAttached(j *job, quiet bool) (code int, interrupted bool) {
 
 func search(ctx context.Context, o options, j *job, proj *store.Project, e *store.Entry, now *state.State, p *ui.Printer) error {
 	opt := hunt.Options{
-		Command: j.cmd, Dir: j.dir, Now: now, Ref: o.good, MaxRuns: o.maxRuns, Timeout: o.timeout,
+		Command: j.cmd, Dir: j.dir, Now: now, Ref: o.good, MaxRuns: o.maxRuns, Timeout: o.timeout, AllowChanges: o.allow,
 	}
 	for _, k := range o.keep {
 		abs := k

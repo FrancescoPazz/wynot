@@ -100,6 +100,7 @@ It also recognises stale build output, dirty caches and commands that are simply
 | `--good <commit>` | Start from a version you know works, instead of looking for one |
 | `--keep <path>` | Leave this file as it is now in every version that is tried |
 | `--json` | Print the result as JSON, for scripts, editors and coding agents |
+| `--allow-changes` | Go on if the command changes installed packages or other files that are [not copied](#limits) |
 | `--max-runs <n>` | Stop after this many runs. The default is 200; Ctrl-C works too |
 | `--yes` | Do not ask. Without it, commands that look like a deploy or a migration are not repeated |
 
@@ -135,7 +136,7 @@ A trial counts only if the answer is exactly the planted line and nothing else. 
 
 - **It runs your command many times.** Ten to thirty runs are typical. If your tests take a minute, name the one that fails.
 - **It needs a version that works.** For something that never did, there is nothing to compare with.
-- **The copy is not perfect.** It has no `.git` directory and a different path. Installed packages, virtual environments and other large ignored directories are linked, not copied, so a command that writes into them changes the real ones. If your command only fails in the original, `wynot` tells you.
+- **The copy is not perfect.** It has no `.git` directory and a different path. Installed packages, virtual environments and other large ignored directories are linked, not copied, so a command that writes into them changes the real ones. `wynot` cannot prevent that, but it checks after every run, stops, and lists the files that changed. If your command only fails in the original, `wynot` tells you.
 - **Effects outside the project are real.** If your tests write to a shared database, every run does.
 - **Not everything can be undone.** Versions, packages, services and changed secrets are reported, not tested.
 - **Windows PowerShell 5.1 loses quotes.** It removes double quotes inside an argument before `wynot` sees them, so `wynot 'echo "a b"'` runs `echo a b`. PowerShell 7 does not.
