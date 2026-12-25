@@ -4,6 +4,7 @@ What changes for people who use `wynot`. Version numbers follow [semantic versio
 
 ## Unreleased
 
+- **Fixed:** in a file with both kinds of line endings, `wynot` could name lines that had not changed, and `wynot undo` changed their endings. This happens when Git converts line endings (`core.autocrlf` or `eol=crlf`) and something adds a line with the other kind.
 - **Fixed:** `wynot` could miss a change made in the same second as the last commit, and then name an older one or none at all ([#18](https://github.com/FrancescoPazz/wynot/issues/18)).
 - **Fixed:** `wynot` could call a command flaky when the command itself changed a file of the project within a few milliseconds ([#7](https://github.com/FrancescoPazz/wynot/issues/7)).
 

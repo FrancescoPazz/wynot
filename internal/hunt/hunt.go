@@ -727,10 +727,29 @@ func (h *hunter) asCheckedOut(c gitx.Change, data []byte) (*sandbox.File, error)
 		}
 		// Git stores LF but the project has CRLF on disk: convert.
 		if bytes.Contains(now.Data, []byte("\r\n")) && !bytes.Contains(data, []byte("\r\n")) && blobID(now.Data) != c.NewSHA {
-			data = bytes.ReplaceAll(data, []byte("\n"), []byte("\r\n"))
+			data = withEndings(data, now.Data)
 		}
 	}
 	return &sandbox.File{Data: data, Mode: mode}, nil
+}
+
+// withEndings gives old, which has LF, the line endings of the file as it is now.
+// If that has both kinds, the lines that stayed the same keep the one they have.
+func withEndings(old, now []byte) []byte {
+	lf, crlf := []byte("\n"), []byte("\r\n")
+	n, all := bytes.Count(now, crlf), bytes.Count(now, lf)
+	stored := bytes.ReplaceAll(now, crlf, lf)
+	if 2*n > all {
+		old, stored = bytes.ReplaceAll(old, lf, crlf), bytes.ReplaceAll(stored, lf, crlf)
+	}
+	if n == all {
+		return old
+	}
+	hunks, ok := linediff.Diff(linediff.Lines(old), linediff.Lines(stored))
+	if !ok {
+		return old
+	}
+	return linediff.Undo(linediff.Lines(now), hunks, func(int) bool { return true })
 }
 
 func blobID(b []byte) string {
