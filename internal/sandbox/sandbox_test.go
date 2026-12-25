@@ -208,6 +208,41 @@ func TestTheProjectIsNeverModified(t *testing.T) {
 	}
 }
 
+// An older version can have files where the copy now has a link to the real directory.
+func TestOldFilesStayOutOfWhatIsLinked(t *testing.T) {
+	d := t.TempDir()
+	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, d, ".gitignore", "node_modules\nvendor\nuploads\nsmall\n", "src/a", "1\n", "node_modules/pkg/i.js", "p\n", "node_modules/@org/lib/i.js", "p\n",
+		"vendor/deep/lib", "v\n", "uploads/big", "", "uploads/u", "u\n", "small/s", "s\n")
+	os.Truncate(filepath.Join(d, "uploads/big"), maxCopyBytes+1)
+	if err := fsx.Link(t.TempDir(), filepath.Join(d, "node_modules", "global")); err != nil {
+		t.Fatal(err)
+	}
+	before := everything(t, d)
+	b := box(t, d)
+	for p, want := range map[string]string{
+		"src/a": "", "small/s": "", "small/new": "", "vendors/lib": "", "node_modules/gone/i.js": "",
+		"vendor/deep/lib": "vendor", "vendor/new": "vendor", "vendor": "vendor", "Vendor/deep/lib": "Vendor", "uploads/u": "uploads",
+		"node_modules/pkg/i.js": "node_modules/pkg", "node_modules/@org/lib/i.js": "node_modules/@org/lib", "node_modules/global/i.js": "node_modules/global",
+	} {
+		if got := b.Fixed(p); got != want {
+			t.Errorf("Fixed(%q) is %q, want %q", p, got, want)
+		}
+	}
+	// Nobody should ask for these, but they must not get through either.
+	for _, p := range []string{"vendor/deep/lib", "vendor/new/x", "uploads/u", "node_modules/pkg/i.js", "node_modules/global/i.js"} {
+		b.overlay = map[string]*File{}
+		if err := b.Apply(map[string]*File{p: {Data: []byte("old\n"), Mode: 0o644}}); err == nil && runtime.GOOS != "darwin" {
+			t.Errorf("%s was written through a link", p)
+		}
+		b.overlay = map[string]*File{}
+		b.Apply(map[string]*File{p: nil})
+	}
+	if after := everything(t, d); after != before {
+		t.Fatalf("the project was\n%s\nand is\n%s", before, after)
+	}
+}
+
 // Installed packages and large directories are mostly links, so a command can change the real ones.
 func TestNoticesChangesInWhatIsLinked(t *testing.T) {
 	d := t.TempDir()
