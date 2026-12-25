@@ -23,9 +23,10 @@ func userShell() string {
 		return "cmd"
 	}
 	defer syscall.CloseHandle(all)
+	parent := os.Getppid() // once: it goes through all processes too
 	e := syscall.ProcessEntry32{Size: uint32(unsafe.Sizeof(syscall.ProcessEntry32{}))}
 	for err = syscall.Process32First(all, &e); err == nil; err = syscall.Process32Next(all, &e) {
-		if int(e.ProcessID) != os.Getppid() {
+		if int(e.ProcessID) != parent {
 			continue
 		}
 		name := strings.TrimSuffix(strings.ToLower(syscall.UTF16ToString(e.ExeFile[:])), ".exe")
