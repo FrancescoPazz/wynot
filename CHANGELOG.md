@@ -2,7 +2,7 @@
 
 What changes for people who use `wynot`. Version numbers follow [semantic versioning](https://semver.org): before 1.0, a new second number may change how things work.
 
-## Unreleased
+## [0.2.0](https://github.com/FrancescoPazz/wynot/releases/tag/v0.2.0) - 2026-12-25
 
 - **Added:** Windows, without WSL. `wynot` works in PowerShell, in the Command Prompt and in Git Bash. There is an installer, and `wynot init powershell` prints a shell hook ([#1](https://github.com/FrancescoPazz/wynot/issues/1)).
 
