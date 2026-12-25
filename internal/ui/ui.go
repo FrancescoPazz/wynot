@@ -27,7 +27,7 @@ func NewPrinter(f *os.File) *Printer {
 	p := &Printer{W: f, Width: 80}
 	if w := termWidth(f); w > 0 {
 		p.Width = w
-		p.Live = os.Getenv("TERM") != "dumb"
+		p.Live = os.Getenv("TERM") != "dumb" && ansi(f)
 	}
 	p.Color = p.Live
 	if os.Getenv("NO_COLOR") != "" {
@@ -72,8 +72,6 @@ type Progress struct {
 	wait   sync.WaitGroup
 	wasted int // runs since the last printed line that led nowhere
 }
-
-var frames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 func (p *Progress) begin(text string) {
 	if !p.Live {
@@ -124,9 +122,9 @@ func (p *Progress) Trying(what string) func(bool, time.Duration) {
 	p.begin(what)
 	return func(passed bool, took time.Duration) {
 		p.Stop()
-		mark, word := p.Red("✗"), p.Red("fails     ")
+		mark, word := p.Red(Cross), p.Red("fails     ")
 		if passed {
-			mark, word = p.Green("✓"), p.Green("works     ")
+			mark, word = p.Green(Check), p.Green("works     ")
 		}
 		pad := strings.Repeat(" ", max(min(room, 56)-utf8.RuneCountInString(what), 0))
 		p.Line("%s %s%s  %s  %s", mark, what, pad, word, p.Dim(seconds(took)))
@@ -173,9 +171,9 @@ func (p *Progress) Undoing(total int, suspects, undone []int, what string) func(
 			p.wasted++
 			return
 		case ddmin.Same:
-			mark, word = p.Red("✗"), p.Red("same error")
+			mark, word = p.Red(Cross), p.Red("same error")
 		case ddmin.Passes:
-			mark, word = p.Green("✓"), p.Green("works     ")
+			mark, word = p.Green(Check), p.Green("works     ")
 		}
 		p.Flush()
 		p.Line("%s %s  %s  %s", mark, row, word, p.Dim(seconds(took)))

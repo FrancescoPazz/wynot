@@ -65,7 +65,7 @@ func TestWorth(t *testing.T) {
 		"docker logs x": false, "": false, "/bin/ls": false, "FOO=1": false,
 		`.\Run-Tests.ps1`: true, `$env:CI = "1"; npm test`: true, "Invoke-Pester": true, `& '.\x' y`: true, "golangci-lint run": true,
 		"Get-ChildItem": false, "Remove-Item x": false, "cd..": false, `cd\`: false, "DIR": false, `C:\Git\cmd\git.exe status`: false,
-		"$x = 5": false, `$env:CI = "1"`: false, "cls": false, "powershell": false,
+		"$x = 5": false, "$LASTEXITCODE": false, "$CMD test": true, `$env:CI = "1"`: false, "cls": false, "powershell": false,
 		"setx TOKEN x": false, `[Environment]::SetEnvironmentVariable("TOKEN", "x")`: false,
 	} {
 		if Worth(in) != want {
@@ -121,6 +121,9 @@ func TestScript(t *testing.T) {
 		if !ok || !strings.Contains(s, want) || strings.Contains(s, "@WYNOT@") {
 			t.Errorf("%s: %v\n%s", name, ok, s)
 		}
+	}
+	if s, _ := Script("powershell", `C:\Niccolò\😀.exe`); !strings.Contains(s, `('C:\Niccol'+[char]242+'\'+[char]55357+''+[char]56832+'.exe'), `) {
+		t.Error(s)
 	}
 	if _, ok := Script("tcsh", "x"); ok {
 		t.Error("a hook for tcsh")

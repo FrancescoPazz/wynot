@@ -702,8 +702,7 @@ func (h *hunter) keep(p string) bool {
 
 // asCheckedOut turns stored content into what Git would write to disk.
 func (h *hunter) asCheckedOut(c gitx.Change, data []byte) (*sandbox.File, error) {
-	switch c.OldMode {
-	case "120000":
+	if c.OldMode == "120000" && !h.repo.LinksAreFiles() {
 		return &sandbox.File{Data: data, Mode: fs.ModeSymlink}, nil
 	}
 	mode := fs.FileMode(0o644)

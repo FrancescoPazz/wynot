@@ -4,10 +4,12 @@ package shell
 
 import (
 	_ "embed"
+	"fmt"
 	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+	"unicode/utf16"
 )
 
 //go:embed hook.zsh
@@ -30,7 +32,16 @@ func Script(name, self string) (string, bool) {
 	case "fish":
 		quoted = "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(self) + "'"
 	case "powershell", "pwsh":
-		quoted = "'" + strings.ReplaceAll(self, "'", "''") + "'"
+		// Version 5.1 does not read the output of programs as UTF-8.
+		quoted = "('"
+		for _, c := range utf16.Encode([]rune(strings.ReplaceAll(self, "'", "''"))) {
+			if c < 0x80 {
+				quoted += string(rune(c))
+			} else {
+				quoted += fmt.Sprintf("'+[char]%d+'", c)
+			}
+		}
+		quoted += "')"
 	}
 	return strings.ReplaceAll(s, "@WYNOT@", quoted), ok
 }
@@ -168,6 +179,9 @@ var interactive = []string{"python", "python3", "ipython", "node", "irb", "iex",
 // Worth reports whether a command's success is worth remembering.
 func Worth(line string) bool {
 	name, rest := program(line)
+	if name[0:min(1, len(name))] == "$" && len(rest) == 0 { // $x shows a variable in PowerShell
+		return false
+	}
 	is := func(w string) bool { return strings.EqualFold(w, name) }
 	if name == "" || strings.HasPrefix(line, " ") || slices.ContainsFunc(ignored, is) {
 		return false

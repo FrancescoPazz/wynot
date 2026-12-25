@@ -31,7 +31,7 @@ const usage = `wynot finds the change that broke a command that used to work.
   wynot                explain the last command that failed (needs the shell hook)
   wynot undo           take back the change that was just found; again to redo
   wynot log            show the commands wynot knows about in this project
-  wynot init <shell>   print the hook for zsh, bash or fish
+  wynot init <shell>   print the hook for zsh, bash, fish or powershell
   wynot forget [--all] delete what wynot remembers about this project, or all of it
 
 Options, before the command:
@@ -160,7 +160,7 @@ func versionString() string {
 
 func initShell(args []string) error {
 	if len(args) != 1 {
-		return errors.New("usage: wynot init zsh|bash|fish")
+		return errors.New("usage: wynot init zsh|bash|fish|powershell")
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -168,7 +168,7 @@ func initShell(args []string) error {
 	}
 	s, ok := shell.Script(args[0], self)
 	if !ok {
-		return fmt.Errorf("no hook for %q: zsh, bash and fish are supported", args[0])
+		return fmt.Errorf("no hook for %q: zsh, bash, fish and powershell are supported", args[0])
 	}
 	fmt.Print(s)
 	return nil
@@ -192,9 +192,9 @@ func showLog() error {
 	slices.SortFunc(es, func(a, b *store.Entry) int { return b.LastAt.Compare(a.LastAt) })
 	now := time.Now()
 	for _, e := range es {
-		mark, when := p.Green("✓"), "worked "+ui.Ago(e.GoodAt, now)
+		mark, when := p.Green(ui.Check), "worked "+ui.Ago(e.GoodAt, now)
 		if e.Failing {
-			mark, when = p.Red("✗"), "broke "+ui.Ago(e.BrokeAt, now)
+			mark, when = p.Red(ui.Cross), "broke "+ui.Ago(e.BrokeAt, now)
 			if e.Good != "" {
 				when += ", worked " + ui.Ago(e.GoodAt, now)
 			} else {

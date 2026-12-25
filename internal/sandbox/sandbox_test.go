@@ -18,6 +18,7 @@ import (
 	"github.com/FrancescoPazz/wynot/internal/fsx"
 	"github.com/FrancescoPazz/wynot/internal/gittest"
 	"github.com/FrancescoPazz/wynot/internal/gitx"
+	"github.com/FrancescoPazz/wynot/internal/state"
 )
 
 // The commands that run in the copy are this very program, so no shell is needed.
@@ -324,11 +325,12 @@ func TestWorkspacesLoadTheCopy(t *testing.T) {
 }
 
 func TestEditablePythonInstall(t *testing.T) {
+	name, program := "python3", "bin/python"
 	if runtime.GOOS == "windows" {
-		t.Skip("Python environments are laid out differently on Windows, and not supported yet")
+		name, program = "python", "Scripts/python.exe"
 	}
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("needs python3")
+	if exec.Command(name, "--version").Run() != nil { // Windows has one that only opens the store
+		t.Skip("needs " + name)
 	}
 	d, err := fsx.Real(t.TempDir())
 	if err != nil {
@@ -336,22 +338,23 @@ func TestEditablePythonInstall(t *testing.T) {
 	}
 	gittest.Git(t, d, "init", "-q")
 	gittest.Write(t, d, ".gitignore", ".venv\n", "src/mypkg/__init__.py", "V = \"original\"\n", "other/flat/__init__.py", "V = \"original\"\n")
-	if out, err := exec.Command("python3", "-m", "venv", "--without-pip", filepath.Join(d, ".venv")).CombinedOutput(); err != nil {
+	if out, err := exec.Command(name, "-m", "venv", "--without-pip", filepath.Join(d, ".venv")).CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	sp, _ := filepath.Glob(filepath.Join(d, ".venv", "lib", "python*", "site-packages"))
+	sp := state.SitePackages(filepath.Join(d, ".venv"))
 	if len(sp) != 1 {
 		t.Fatalf("got %q", sp)
 	}
-	gittest.Write(t, sp[0], "__editable__.mypkg.pth", d+"/src\n", "__editable___flat_finder.py", "MAPPING = {'flat': '"+d+"/other/flat'}\n")
+	gittest.Write(t, sp[0], "__editable__.mypkg.pth", filepath.Join(d, "src")+"\n",
+		"__editable___flat_finder.py", "MAPPING = {'flat': '"+strings.ReplaceAll(filepath.Join(d, "other", "flat"), `\`, `\\`)+"'}\n")
 	b := box(t, d)
 	b.Apply(map[string]*File{
 		"src/mypkg/__init__.py":  {Data: []byte("V = 'swapped'\n"), Mode: 0o644},
 		"other/flat/__init__.py": {Data: []byte("V = 'swapped'\n"), Mode: 0o644},
 	})
-	python := Command{Args: []string{filepath.Join(d, ".venv", "bin", "python"), "-c", "import os; os.chdir('/'); import mypkg, flat; print(mypkg.V, flat.V)"}}
+	python := Command{Args: []string{filepath.Join(d, ".venv", program), "-c", "import os; os.chdir('/'); import mypkg, flat; print(mypkg.V, flat.V)"}}
 	r, err := b.Run(context.Background(), python, ".", os.Environ(), 10*time.Second)
-	if err != nil || r.Output != "swapped swapped\n" {
+	if err != nil || strings.TrimSpace(r.Output) != "swapped swapped" {
 		t.Fatalf("got %+v %v", r, err)
 	}
 }
