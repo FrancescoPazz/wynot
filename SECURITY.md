@@ -15,7 +15,7 @@ Only the latest release gets fixes.
 - Your project is never modified, except by `wynot undo`.
 - Values of environment variables are never written to disk, except for a [short list](internal/state/state.go) of variables that configure tools, such as `PATH`.
 
-The same goes for anything that lets another user read what `wynot` stores, or that makes `install.sh` install something else.
+The same goes for anything that lets another user read what `wynot` stores, or that makes `install.sh` or `install.ps1` install something else.
 
 ## What to expect
 

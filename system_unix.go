@@ -7,8 +7,6 @@ import (
 	"syscall"
 )
 
-var unsupported = "" // why wynot cannot run on this system
-
 const commonShell = "zsh"
 
 // userShell runs the lines given to "wynot '<line>'".
