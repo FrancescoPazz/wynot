@@ -18,13 +18,19 @@ It is a single program with no dependencies, no account, no network access and n
 curl -fsSL https://raw.githubusercontent.com/FrancescoPazz/wynot/main/install.sh | sh
 ```
 
+On Windows, in PowerShell or in the Command Prompt:
+
+```powershell
+powershell -c "irm https://raw.githubusercontent.com/FrancescoPazz/wynot/main/install.ps1 | iex"
+```
+
 or, with Go 1.25 or later:
 
 ```sh
 go install github.com/FrancescoPazz/wynot@latest
 ```
 
-It runs on macOS and Linux, and on Windows inside WSL. You need Git.
+It runs on macOS, Linux and Windows 10 or later. You need Git.
 
 ## Use
 
@@ -33,6 +39,8 @@ wynot npm test
 wynot pytest tests/test_login.py
 wynot 'make && ./build/app --selftest'
 ```
+
+A line with `&&` or a pipe goes in quotes. In the Command Prompt of Windows they have to be double quotes.
 
 If the command passes, nothing happens, except that `wynot` remembers the state in which it did. If it fails, the search starts. The exit code is always that of your command.
 
@@ -52,7 +60,16 @@ echo 'eval "$(wynot init bash)"' >> ~/.bashrc     # bash
 echo 'wynot init fish | source' >> ~/.config/fish/config.fish
 ```
 
-It adds a few milliseconds to each prompt and does the rest in the background. When something that used to work fails, you get one line. Type `wynot` to find out more:
+On Windows, in PowerShell:
+
+```powershell
+New-Item -ItemType Directory -Force (Split-Path $PROFILE) | Out-Null
+Add-Content $PROFILE 'wynot init powershell | Out-String | Invoke-Expression'
+```
+
+If PowerShell then refuses to load your profile, allow the scripts that you write yourself with `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. There is no hook for the Command Prompt.
+
+It adds a few milliseconds to each prompt, or less than a tenth of a second on Windows, and does the rest in the background. When something that used to work fails, you get one line. Type `wynot` to find out more:
 
 ```console
 $ npm test
@@ -121,10 +138,11 @@ A trial counts only if the answer is exactly the planted line and nothing else. 
 - **The copy is not perfect.** It has no `.git` directory and a different path. Installed packages, virtual environments and other large ignored directories are linked, not copied, so a command that writes into them changes the real ones. If your command only fails in the original, `wynot` tells you.
 - **Effects outside the project are real.** If your tests write to a shared database, every run does.
 - **Not everything can be undone.** Versions, packages, services and changed secrets are reported, not tested.
+- **Windows PowerShell 5.1 loses quotes.** It removes double quotes inside an argument before `wynot` sees them, so `wynot 'echo "a b"'` runs `echo a b`. PowerShell 7 does not.
 
 ## Privacy
 
-Everything stays on your computer, in `~/.local/share/wynot`, readable only by you. Values of environment variables and `.env` entries are never stored, only a keyed hash that shows *whether* they changed. The exception is a short list of variables that configure tools, such as `PATH` and `NODE_ENV`. Files that Git ignores or that look like secrets are never copied there. Commands typed with a leading space are ignored, and passwords within commands are masked. `wynot forget --all` deletes the lot.
+Everything stays on your computer, in `~/.local/share/wynot` or, on Windows, in `%LOCALAPPDATA%\wynot`, readable only by you. Values of environment variables and `.env` entries are never stored, only a keyed hash that shows *whether* they changed. The exception is a short list of variables that configure tools, such as `PATH` and `NODE_ENV`. Files that Git ignores or that look like secrets are never copied there. Commands typed with a leading space are ignored, and passwords within commands are masked. `wynot forget --all` deletes the lot.
 
 ## Related
 

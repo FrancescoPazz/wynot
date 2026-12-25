@@ -10,7 +10,8 @@ main() {
 	case $(uname -s) in
 		Darwin) os=darwin ;;
 		Linux) os=linux ;;
-		*) fail "wynot runs on macOS and Linux. On Windows, use it inside WSL." ;;
+		MINGW* | MSYS* | CYGWIN*) fail 'on Windows, use: powershell -c "irm https://raw.githubusercontent.com/FrancescoPazz/wynot/main/install.ps1 | iex"' ;;
+		*) fail "wynot runs on macOS, Linux and Windows" ;;
 	esac
 	case $(uname -m) in
 		x86_64 | amd64) arch=amd64 ;;

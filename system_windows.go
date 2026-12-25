@@ -9,10 +9,6 @@ import (
 	"unsafe"
 )
 
-// The program works, but there is no release for Windows yet, and how to install
-// it is not decided. The tests build it without this line.
-var unsupported = "wynot runs on macOS and Linux. On Windows, use it inside WSL."
-
 const commonShell = "powershell"
 
 // userShell is the shell that started wynot: whoever types a line in PowerShell

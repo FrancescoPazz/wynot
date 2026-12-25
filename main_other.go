@@ -8,6 +8,6 @@ import (
 )
 
 func main() {
-	fmt.Fprintln(os.Stderr, "wynot runs on macOS and Linux.")
+	fmt.Fprintln(os.Stderr, "wynot runs on macOS, Linux and Windows.")
 	os.Exit(1)
 }

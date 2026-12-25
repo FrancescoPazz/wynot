@@ -58,7 +58,7 @@ func testMain(m *testing.M) int {
 		out.Read(make([]byte, 1)) // it is running
 		defer in.Close()
 	}
-	if out, err := exec.Command("go", "build", "-ldflags", "-X main.unsupported=", "-o", binary, ".").CombinedOutput(); err != nil {
+	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s", out)
 		return 1
 	}

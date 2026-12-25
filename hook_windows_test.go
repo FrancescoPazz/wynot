@@ -21,9 +21,19 @@ func TestPowerShellHook(t *testing.T) {
 			// Version 5.1 does not expect UTF-8 from programs, and user names have accents.
 			self := filepath.Join(filepath.Dir(p.dir), "Niccolò & co", "wynot.exe")
 			os.Mkdir(filepath.Dir(self), 0o755)
-			if err := os.Link(binary, self); err != nil {
+			// A copy, because a link cannot be deleted while other tests run the original.
+			program, err := os.ReadFile(binary)
+			if err != nil {
 				t.Fatal(err)
 			}
+			if err := os.WriteFile(self, program, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { // the hook may still be at work in the background
+				for i := 0; i < 200 && os.Remove(self) != nil; i++ {
+					time.Sleep(100 * time.Millisecond)
+				}
+			})
 			p.env = append(p.env, "WYNOT_SELF="+self, "NO_COLOR=1")
 			run := func(lines ...string) string {
 				load := `& $env:WYNOT_SELF init ` + name + ` | Out-String | Invoke-Expression`
