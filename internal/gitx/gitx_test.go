@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/FrancescoPazz/wynot/internal/fsx"
 	"github.com/FrancescoPazz/wynot/internal/gittest"
 )
 
@@ -234,6 +235,40 @@ func TestWorktree(t *testing.T) {
 	c, err := r.Diff("HEAD", snap(t, r))
 	if err != nil || paths(c) != "a" {
 		t.Fatalf("got %q %v", paths(c), err)
+	}
+}
+
+func TestFindFollowsLinks(t *testing.T) {
+	d, err := fsx.Real(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, via := filepath.Join(d, "real"), filepath.Join(d, "via")
+	gittest.Write(t, real, "git/sub/f", "", "plain/package.json", "{}", "plain/sub/f", "")
+	gittest.Git(t, filepath.Join(real, "git"), "init", "-q")
+	if err := fsx.Link(real, via); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"git", "plain"} {
+		r, err := Find(filepath.Join(via, name, "sub"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := filepath.Join(real, name); r.Root != want || r.IsGit != (name == "git") {
+			t.Errorf("got %+v, want %s", r, want)
+		}
+	}
+}
+
+func TestLongPaths(t *testing.T) {
+	d := t.TempDir()
+	gittest.Git(t, d, "init", "-q")
+	long := strings.Repeat("a long name for a directory/", 12) + "f" // Windows programs often stop at 260 characters
+	gittest.Write(t, d, long, "x\n")
+	r := open(t, d)
+	snap(t, r)
+	if files, err := r.Files(); err != nil || !slices.Equal(files, []string{long}) {
+		t.Fatalf("got %q %v", files, err)
 	}
 }
 

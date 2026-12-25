@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -61,10 +63,10 @@ func (b *Box) Run(ctx context.Context, c Command, dir string, environ []string, 
 	wd := filepath.Join(b.Dir, dir)
 	os.MkdirAll(wd, 0o755)
 
-	argv := c.argv()
+	argv, move := c.argv(), mover(b.Root, b.Dir)
 	mapped := make([]string, len(argv))
 	for i, a := range argv {
-		mapped[i] = moveRoot(a, b.Root, b.Dir)
+		mapped[i] = move(a)
 	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -74,16 +76,18 @@ func (b *Box) Run(ctx context.Context, c Command, dir string, environ []string, 
 	cmd.Dir, cmd.Env = wd, env
 	out := &tail{}
 	cmd.Stdout, cmd.Stderr = out, out
-	// Its own process group, so that everything it started can be stopped.
-	ownGroup(cmd)
-	cmd.Cancel = func() error { return killGroup(cmd) }
 	cmd.WaitDelay = time.Second
 
 	start := time.Now()
-	err := cmd.Start()
+	g, err := newGroup(cmd)
+	if err == nil {
+		defer g.close()
+		cmd.Cancel = g.kill
+		err = g.start()
+	}
 	if err == nil {
 		err = cmd.Wait()
-		killGroup(cmd) // servers left in the background
+		g.kill() // servers left in the background
 	}
 	if err == exec.ErrWaitDelay {
 		err = nil // it passed, but something it started kept the output open
@@ -96,20 +100,21 @@ func (b *Box) Run(ctx context.Context, c Command, dir string, environ []string, 
 // into the copy.
 func (b *Box) environ(base []string, wd string) []string {
 	var env []string
-	pythonPath := strings.Join(b.pyPath, ":")
+	move, sep := mover(b.Root, b.Dir), string(os.PathListSeparator)
+	pythonPath := strings.Join(b.pyPath, sep)
 	for _, kv := range base {
 		name, val, _ := strings.Cut(kv, "=")
-		switch name {
+		switch sameCase(name) {
 		case "PWD", "OLDPWD", "PYTHONDONTWRITEBYTECODE":
 			continue
 		case "PYTHONPATH":
 			if pythonPath != "" && val != "" {
-				pythonPath += ":"
+				pythonPath += sep
 			}
-			pythonPath += moveRoot(val, b.Root, b.Dir)
+			pythonPath += move(val)
 			continue
 		}
-		env = append(env, name+"="+moveRoot(val, b.Root, b.Dir))
+		env = append(env, name+"="+move(val))
 	}
 	if pythonPath != "" {
 		env = append(env, "PYTHONPATH="+pythonPath)
@@ -119,25 +124,40 @@ func (b *Box) environ(base []string, wd string) []string {
 	return append(env, "PWD="+wd, "PYTHONDONTWRITEBYTECODE=1")
 }
 
-// moveRoot replaces a directory wherever it appears as a complete path prefix.
-func moveRoot(s, from, to string) string {
-	var out strings.Builder
-	for {
-		i := strings.Index(s, from)
-		if i < 0 {
-			out.WriteString(s)
-			return out.String()
+// sameCase makes names of variables comparable: on Windows, Path is PATH.
+func sameCase(name string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToUpper(name)
+	}
+	return name
+}
+
+// mover returns a function that replaces a directory wherever it appears as a
+// complete path prefix. On Windows, C:\app, c:/App and C:\\app are the same.
+func mover(from, to string) func(string) string {
+	pattern := regexp.QuoteMeta(from)
+	if runtime.GOOS == "windows" {
+		pattern = "(?i)" + strings.ReplaceAll(pattern, `\\`, `([\\/]+)`)
+	}
+	re := regexp.MustCompile(pattern)
+	return func(s string) string {
+		var out strings.Builder
+		done := 0
+		for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
+			start, end := m[0], m[1]
+			if start > 0 && isPathByte(s[start-1]) || end < len(s) && s[end] != '/' && isPathByte(s[end]) {
+				continue
+			}
+			with := to
+			if len(m) > 2 { // written the way it was
+				with = strings.ReplaceAll(to, `\`, s[m[2]:m[3]])
+			}
+			out.WriteString(s[done:start])
+			out.WriteString(with)
+			done = end
 		}
-		end := i + len(from)
-		startOK := i == 0 || !isPathByte(s[i-1])
-		endOK := end == len(s) || s[end] == '/' || !isPathByte(s[end])
-		out.WriteString(s[:i])
-		if startOK && endOK {
-			out.WriteString(to)
-		} else {
-			out.WriteString(from)
-		}
-		s = s[end:]
+		out.WriteString(s[done:])
+		return out.String()
 	}
 }
 
@@ -146,25 +166,31 @@ func isPathByte(c byte) bool {
 }
 
 // lookPath resolves a program with the PATH the command will see, not ours.
+// On Windows it also finds the extension, as in npm.cmd.
 func lookPath(name string, env []string, wd string) string {
-	if strings.Contains(name, "/") {
+	if filepath.Base(name) != name {
+		if runtime.GOOS == "windows" {
+			if full, err := exec.LookPath(absolute(name, wd)); err == nil {
+				return full
+			}
+		}
 		return name
 	}
 	for _, kv := range env {
-		if p, ok := strings.CutPrefix(kv, "PATH="); ok {
+		if k, p, _ := strings.Cut(kv, "="); sameCase(k) == "PATH" {
 			for _, d := range filepath.SplitList(p) {
-				if d == "" {
-					d = "."
-				}
-				if !filepath.IsAbs(d) {
-					d = filepath.Join(wd, d)
-				}
-				full := filepath.Join(d, name)
-				if fi, err := os.Stat(full); err == nil && !fi.IsDir() && fi.Mode()&0o111 != 0 {
+				if full, err := exec.LookPath(filepath.Join(absolute(d, wd), name)); err == nil {
 					return full
 				}
 			}
 		}
 	}
 	return name
+}
+
+func absolute(p, wd string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(wd, p)
 }

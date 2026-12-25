@@ -11,9 +11,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"time"
 
+	"github.com/FrancescoPazz/wynot/internal/fsx"
 	"github.com/FrancescoPazz/wynot/internal/gitx"
 	"github.com/FrancescoPazz/wynot/internal/state"
 )
@@ -30,6 +32,10 @@ func Dir() (string, error) {
 	}
 	if d := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(d) {
 		return filepath.Join(d, "wynot"), nil
+	}
+	if runtime.GOOS == "windows" {
+		local, err := os.UserCacheDir() // %LOCALAPPDATA%
+		return filepath.Join(local, "wynot"), err
 	}
 	home, err := os.UserHomeDir()
 	return filepath.Join(home, ".local", "share", "wynot"), err
@@ -70,7 +76,7 @@ func OpenProject(r *gitx.Repo) (*Project, func(), error) {
 	}
 	sum := sha256.Sum256([]byte(r.Root))
 	p := &Project{dir: filepath.Join(base, "projects", hex.EncodeToString(sum[:8]))}
-	if err := os.MkdirAll(filepath.Join(p.dir, "states"), 0o700); err != nil {
+	if err := fsx.MkdirPrivate(filepath.Join(p.dir, "states")); err != nil {
 		return nil, nil, err
 	}
 	if p.Key, err = key(base); err != nil {
@@ -194,7 +200,7 @@ func writeFile(path string, b []byte) error {
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return fsx.Retry(func() error { return os.Rename(tmp, path) })
 }
 
 func (p *Project) saveState(s *state.State) (string, error) {
@@ -318,7 +324,7 @@ func (p *Project) LoadUndo() (*Undo, error) {
 }
 
 // Forget deletes everything known about this project.
-func (p *Project) Forget() error { return os.RemoveAll(p.dir) }
+func (p *Project) Forget() error { return fsx.Retry(func() error { return os.RemoveAll(p.dir) }) }
 
 // ForgetAll deletes everything wynot has ever stored.
 func ForgetAll() error {
@@ -327,7 +333,7 @@ func ForgetAll() error {
 		return err
 	}
 	for _, sub := range []string{"projects", "key"} {
-		if err := os.RemoveAll(filepath.Join(d, sub)); err != nil {
+		if err := fsx.Retry(func() error { return os.RemoveAll(filepath.Join(d, sub)) }); err != nil {
 			return err
 		}
 	}

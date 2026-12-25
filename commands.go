@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/FrancescoPazz/wynot/internal/fsx"
 	"github.com/FrancescoPazz/wynot/internal/gitx"
 	"github.com/FrancescoPazz/wynot/internal/hunt"
 	"github.com/FrancescoPazz/wynot/internal/sandbox"
@@ -55,7 +56,7 @@ func newJob(c sandbox.Command, line string) (*job, error) {
 	if err != nil {
 		return nil, err
 	}
-	if wd, err = filepath.EvalSymlinks(wd); err != nil {
+	if wd, err = fsx.Real(wd); err != nil {
 		return nil, err
 	}
 	r, err := gitx.Find(wd)
