@@ -7,6 +7,7 @@ What changes for people who use `wynot`. Version numbers follow [semantic versio
 - **Fixed:** a password typed in a command was only partly hidden in the history of `wynot` if it had a space or a quote in it, and not at all in headers such as `X-Api-Key` and in JSON. To delete what was recorded before, run `wynot forget --all` ([#20](https://github.com/FrancescoPazz/wynot/pull/20)).
 - **Fixed:** `wynot` could miss a change made in the same second as the last commit, and then name an older one or none at all ([#18](https://github.com/FrancescoPazz/wynot/issues/18)).
 - **Fixed:** `wynot` could call a command flaky when the command itself changed a file of the project within a few milliseconds ([#7](https://github.com/FrancescoPazz/wynot/issues/7)).
+- **Fixed:** in a file with both kinds of line endings, `wynot` could name lines that had not changed, and `wynot undo` changed their endings. This happens when Git converts line endings (`core.autocrlf` or `eol=crlf`) and something adds a line with the other kind ([#21](https://github.com/FrancescoPazz/wynot/pull/21)).
 
 ## [0.1.1](https://github.com/FrancescoPazz/wynot/releases/tag/v0.1.1) - 2026-12-24
 
