@@ -268,8 +268,9 @@ func small(dir string) bool {
 	return err == nil && n <= maxCopyFiles && size <= maxCopyBytes
 }
 
-// stores are where pnpm, Yarn, Bun and Deno keep the packages that node_modules has links to.
-var stores = []string{".pnpm", ".store", ".bun", ".deno"}
+// stores are where pnpm, Yarn, Bun and Deno keep the packages that node_modules has
+// links to, and where Prisma puts the client that it generates.
+var stores = []string{".pnpm", ".store", ".bun", ".deno", ".prisma"}
 
 // linkNodeModules makes a real node_modules whose entries link to the original
 // ones. Entries that point back into the project, as workspaces do, are linked

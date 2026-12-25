@@ -4,7 +4,7 @@ What changes for people who use `wynot`. Version numbers follow [semantic versio
 
 ## Unreleased
 
-- **Fixed:** `wynot` did not notice when a command changed packages that Bun or Deno had installed, because they keep them in a hidden directory of `node_modules` ([#14](https://github.com/FrancescoPazz/wynot/issues/14)).
+- **Fixed:** `wynot` did not notice when a command changed packages that Bun or Deno had installed, or the client that `prisma generate` writes. They are in hidden directories of `node_modules` ([#14](https://github.com/FrancescoPazz/wynot/issues/14)).
 
 ## [0.3.0](https://github.com/FrancescoPazz/wynot/releases/tag/v0.3.0) - 2026-12-25
 
