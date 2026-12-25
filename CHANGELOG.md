@@ -2,9 +2,10 @@
 
 What changes for people who use `wynot`. Version numbers follow [semantic versioning](https://semver.org): before 1.0, a new second number may change how things work.
 
-## Unreleased
+## [0.3.0](https://github.com/FrancescoPazz/wynot/releases/tag/v0.3.0) - 2026-12-25
 
 - **Added:** `wynot` stops, and lists the files, if a command changes installed packages, a virtual environment or another large ignored directory of the real project. It used to say nothing. It still cannot prevent the change. To go on anyway, for example because another program writes there, add `--allow-changes` ([#14](https://github.com/FrancescoPazz/wynot/issues/14)).
+- **Fixed:** on Windows, the installer could fail if a virus scanner was reading the new program ([#27](https://github.com/FrancescoPazz/wynot/pull/27)).
 
 ## [0.2.0](https://github.com/FrancescoPazz/wynot/releases/tag/v0.2.0) - 2026-12-25
 
