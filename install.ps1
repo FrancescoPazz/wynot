@@ -29,11 +29,21 @@
     $version = & "$tmp\new\wynot.exe" --version # before the old one is touched
     [void][IO.Directory]::CreateDirectory($bin)
     # A program that is running cannot be replaced, but it can be renamed.
-    if (Test-Path -LiteralPath "$bin\wynot.exe") { [IO.File]::Move("$bin\wynot.exe", "$bin\wynot-$([guid]::NewGuid()).old") }
-    [IO.File]::Move("$tmp\new\wynot.exe", "$bin\wynot.exe")
+    $old = "$bin\wynot-$([guid]::NewGuid()).old"
+    if (Test-Path -LiteralPath "$bin\wynot.exe") { [IO.File]::Move("$bin\wynot.exe", $old) }
+    try {
+      # Not moved, because a virus scanner can hold a new file for a moment.
+      [IO.File]::Copy("$tmp\new\wynot.exe", "$bin\wynot.exe")
+    } catch {
+      [IO.File]::Delete("$bin\wynot.exe")
+      if (Test-Path -LiteralPath $old) { [IO.File]::Move($old, "$bin\wynot.exe") }
+      throw
+    }
     Get-ChildItem -LiteralPath $bin -Filter 'wynot-*.old' | Remove-Item -ErrorAction SilentlyContinue
   } finally {
-    [IO.Directory]::Delete($tmp, $true)
+    for ($i = 0; $i -lt 50 -and (Test-Path -LiteralPath $tmp); $i++) {
+      try { [IO.Directory]::Delete($tmp, $true) } catch { Start-Sleep -Milliseconds 100 }
+    }
   }
   "Installed $version in $bin"
 

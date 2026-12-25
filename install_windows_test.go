@@ -11,9 +11,41 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+// scan holds the first file with that suffix that appears in a directory for a while.
+func scan(dir, suffix string) (stop func() (held int)) {
+	done, held := make(chan struct{}), make(chan int)
+	go func() {
+		n := 0
+		for ; ; time.Sleep(time.Millisecond) {
+			select {
+			case <-done:
+				held <- n
+				return
+			default:
+			}
+			found, _ := filepath.Glob(filepath.Join(strings.ReplaceAll(dir, "[", "?"), "*", "*"+suffix))
+			deeper, _ := filepath.Glob(filepath.Join(strings.ReplaceAll(dir, "[", "?"), "*", "*", "*"+suffix))
+			for _, p := range append(found, deeper...) {
+				name, _ := syscall.UTF16PtrFromString(p)
+				// Others can read it, but not write, move or delete it. It fails while the file is being written.
+				if h, err := syscall.CreateFile(name, syscall.GENERIC_READ, syscall.FILE_SHARE_READ, nil, syscall.OPEN_EXISTING, 0, 0); err == nil {
+					time.Sleep(time.Second)
+					syscall.CloseHandle(h)
+					n++
+					<-done
+					held <- n
+					return
+				}
+			}
+		}
+	}()
+	return func() int { close(done); return <-held }
+}
 
 // The installer is run as people run it: downloaded, and never saved as a script.
 func TestInstaller(t *testing.T) {
@@ -62,8 +94,7 @@ func TestInstaller(t *testing.T) {
 				out, err := cmd.CombinedOutput()
 				return string(out), err
 			}
-			// Whatever the user has set in that terminal must not matter.
-			install := "Set-StrictMode -Version Latest; $ErrorActionPreference = 'SilentlyContinue'; irm " + web.URL + "/install.ps1 | iex"
+			install := "irm " + web.URL + "/install.ps1 | iex"
 			is := func(p string, want []byte) {
 				t.Helper()
 				if got, err := os.ReadFile(p); err != nil || !bytes.Equal(got, want) {
@@ -76,7 +107,8 @@ func TestInstaller(t *testing.T) {
 
 			mine := filepath.Join(root, "my tools")
 			publish(program)
-			if out, err := ps(install, "WYNOT_BIN="+mine); err != nil || !strings.Contains(out, "Installed wynot") {
+			// Whatever the user has set in that terminal must not matter.
+			if out, err := ps("Set-StrictMode -Version Latest; $ErrorActionPreference = 'SilentlyContinue'; "+install, "WYNOT_BIN="+mine); err != nil || !strings.Contains(out, "Installed wynot") {
 				t.Fatalf("%v\n%s", err, out)
 			}
 			is(filepath.Join(mine, "wynot.exe"), program)
@@ -122,6 +154,16 @@ func TestInstaller(t *testing.T) {
 			}
 			if all, _ := os.ReadDir(mine); len(all) != 1 {
 				t.Fatalf("%v", all)
+			}
+
+			// Virus scanners open new files, and nobody can move or delete them for a moment.
+			for _, suffix := range []string{".exe", ".zip"} {
+				stop := scan(tmp, suffix)
+				out, err := ps(install, "WYNOT_BIN="+mine)
+				if n := stop(); err != nil || n != 1 {
+					t.Fatalf("%v, %d files held\n%s", err, n, out)
+				}
+				is(filepath.Join(mine, "wynot.exe"), program)
 			}
 
 			// Without a directory of your own, it is added to the Path, once. The rest stays as it is.
