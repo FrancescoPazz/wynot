@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,22 +91,30 @@ func everything(t *testing.T, dir string) string {
 
 func TestTheProjectIsNeverModified(t *testing.T) {
 	d := t.TempDir()
-	sh(t, d, `git init -q; printf 'node_modules\n.venv\ndist\n.env\ndata\n' > .gitignore
+	sh(t, d, `git init -q; printf 'node_modules\n.venv\ndist\n.env\ndata\ndev.db\n' > .gitignore
+		dd if=/dev/zero of=dev.db bs=1 count=0 seek=70000000 2>/dev/null
 		mkdir -p src node_modules/pkg node_modules/.bin node_modules/.cache .venv/bin dist data
-		echo 1 > src/a; echo p > node_modules/pkg/i.js; ln -s ../pkg/i.js node_modules/.bin/pkg; echo c > node_modules/.cache/c
+		echo 1 > src/a; echo p > node_modules/pkg/i.js; ln -s ../pkg/i.js node_modules/.bin/pkg; echo t > node_modules/.bin/tool; echo l > node_modules/.package-lock.json; echo c > node_modules/.cache/c
 		echo x > .venv/bin/x; echo o > dist/o; echo d > data/d; echo S=1 > .env; ln -s src/a link; git add .; git commit -qm 1`)
 	before := everything(t, d)
 	b := box(t, d)
 	if err := b.Apply(map[string]*File{"src/a": {Data: []byte("0\n"), Mode: 0o644}, "src/new": {Data: []byte("n"), Mode: 0o644}, "link": nil}); err != nil {
 		t.Fatal(err)
 	}
-	r := run(t, b, `cat src/a src/new node_modules/pkg/i.js .env data/d dist/o; test ! -e link
-		echo dirty > src/a; echo dirty > dist/o; echo dirty > data/d; echo dirty > .env; rm -rf node_modules src; echo x > made`)
+	r := run(t, b, `cat src/a src/new node_modules/.bin/pkg .env data/d dist/o; test ! -e link
+		echo dirty > src/a; echo dirty > dist/o; echo dirty > data/d; echo dirty > .env; echo dirty >> dev.db
+		echo dirty > node_modules/.package-lock.json; echo dirty > node_modules/.bin/tool; rm node_modules/.bin/pkg; rm -rf node_modules src; echo x > made`)
 	if !r.Passed || !strings.HasPrefix(r.Output, "0\nnp\nS=1\nd\no\n") {
 		t.Fatalf("%+v", r)
 	}
 	b.Close()
 	if after := everything(t, d); after != before {
+		was := strings.Split(before, "\n")
+		for _, line := range strings.Split(after, "\n") {
+			if !slices.Contains(was, line) {
+				t.Errorf("changed: %s", line)
+			}
+		}
 		t.Fatalf("project changed:\n%s\n---\n%s", before, after)
 	}
 	if _, err := os.Stat(b.tmp); !os.IsNotExist(err) {

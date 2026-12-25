@@ -118,7 +118,7 @@ A trial counts only if the answer is exactly the planted line and nothing else. 
 
 - **It runs your command many times.** Ten to thirty runs are typical. If your tests take a minute, name the one that fails.
 - **It needs a version that works.** For something that never did, there is nothing to compare with.
-- **The copy is not perfect.** It has no `.git` directory and a different path. `node_modules`, virtual environments and other large ignored directories are linked, not copied. If your command only fails in the original, `wynot` tells you.
+- **The copy is not perfect.** It has no `.git` directory and a different path. Installed packages, virtual environments and other large ignored directories are linked, not copied, so a command that writes into them changes the real ones. If your command only fails in the original, `wynot` tells you.
 - **Effects outside the project are real.** If your tests write to a shared database, every run does.
 - **Not everything can be undone.** Versions, packages, services and changed secrets are reported, not tested.
 

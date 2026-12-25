@@ -205,7 +205,7 @@ func search(ctx context.Context, o options, j *job, proj *store.Project, e *stor
 	prog.Flush()
 	if err != nil {
 		if ctx.Err() != nil {
-			p.Line("Stopped. Your files were not touched.")
+			p.Line("Stopped. The search ran in a copy of your project.")
 			return ctx.Err()
 		}
 		return err
