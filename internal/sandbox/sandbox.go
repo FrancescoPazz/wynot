@@ -268,6 +268,9 @@ func small(dir string) bool {
 	return err == nil && n <= maxCopyFiles && size <= maxCopyBytes
 }
 
+// stores are where pnpm, Yarn, Bun and Deno keep the packages that node_modules has links to.
+var stores = []string{".pnpm", ".store", ".bun", ".deno"}
+
 // linkNodeModules makes a real node_modules whose entries link to the original
 // ones. Entries that point back into the project, as workspaces do, are linked
 // to the copy instead, otherwise tests would load the unmodified sources.
@@ -296,7 +299,7 @@ func (b *Box) linkNodeModules(src, dst string) error {
 			if _, err := copyPath(from, to, b.Root, b.Dir); err != nil {
 				return err
 			}
-		case strings.HasPrefix(name, ".") && e.IsDir() && name != ".pnpm" && name != ".store":
+		case strings.HasPrefix(name, ".") && e.IsDir() && !slices.Contains(stores, name):
 			// Tool caches such as .vite and .cache: let the copy grow its own.
 		case fsx.IsLink(from, e.Type()):
 			real, err := fsx.Real(from)

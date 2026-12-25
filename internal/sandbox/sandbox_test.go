@@ -214,10 +214,14 @@ func TestNoticesChangesInWhatIsLinked(t *testing.T) {
 	gittest.Git(t, d, "init", "-q")
 	gittest.Write(t, d, ".gitignore", "node_modules\n.venv\nuploads\nhuge\n", "a", "1\n", "node_modules/.package-lock.json", "l\n",
 		"node_modules/pkg/i.js", "p\n", "node_modules/pkg/old.js", "p\n", "node_modules/@org/lib/i.js", "p\n", "node_modules/other/i.js", "p\n",
+		"node_modules/.bun/lib@1/node_modules/lib/i.js", "p\n", "node_modules/.vite/deps/x.js", "x\n",
 		".venv/lib/x.py", "x\n", ".venv/lib/__pycache__/x.pyc", "x\n", "uploads/big", "", "uploads/deep/u", "u\n")
 	os.Truncate(filepath.Join(d, "uploads/big"), maxCopyBytes+1)
-	change := []string{"put node_modules/pkg/i.js q", "rm node_modules/pkg/old.js", "put node_modules/@org/lib/new.js x", "put .venv/lib/x.py dirty", "put uploads/deep/u dirty"}
-	want := []string{".venv/lib/x.py", "node_modules/@org/lib/new.js", "node_modules/pkg/i.js", "node_modules/pkg/old.js", "uploads/deep/u"}
+	if err := fsx.Link(filepath.Join(d, "node_modules/.bun/lib@1/node_modules/lib"), filepath.Join(d, "node_modules/lib")); err != nil {
+		t.Fatal(err)
+	}
+	change := []string{"put node_modules/pkg/i.js q", "rm node_modules/pkg/old.js", "put node_modules/@org/lib/new.js x", "put node_modules/lib/i.js q", "put .venv/lib/x.py dirty", "put uploads/deep/u dirty"}
+	want := []string{".venv/lib/x.py", "node_modules/.bun/lib@1/node_modules/lib/i.js", "node_modules/@org/lib/new.js", "node_modules/pkg/i.js", "node_modules/pkg/old.js", "uploads/deep/u"}
 	if runtime.GOOS != "windows" { // which copies files of any size
 		gittest.Write(t, d, "huge", "")
 		os.Truncate(filepath.Join(d, "huge"), maxCopyFile+1)
@@ -225,7 +229,7 @@ func TestNoticesChangesInWhatIsLinked(t *testing.T) {
 	}
 	b := box(t, d)
 	b.Watch()
-	if r := run(t, b, "put a dirty", "put node_modules/.package-lock.json dirty", "rm node_modules/other", "put .venv/lib/__pycache__/x.pyc dirty"); !r.Passed {
+	if r := run(t, b, "put a dirty", "put node_modules/.package-lock.json dirty", "rm node_modules/other", "gone node_modules/.vite", "put .venv/lib/__pycache__/x.pyc dirty"); !r.Passed {
 		t.Fatalf("%+v", r)
 	}
 	if got := b.Changed(); len(got) > 0 {
