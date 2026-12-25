@@ -320,7 +320,7 @@ func inside(root, p string) (rel string, ok bool) {
 	return rel, err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-var quoted = regexp.MustCompile(`['"](/[^'"]+)['"]`)
+var quoted = regexp.MustCompile(`['"]((?:/|[A-Za-z]:[\\/])[^'"]+)['"]`)
 
 // findEditableInstalls looks for Python packages installed with "pip install -e"
 // from this very project. They hard-code the original path, which would make
@@ -348,7 +348,7 @@ func (b *Box) findEditableInstalls(extra []string) {
 			for _, f := range pths {
 				data, _ := os.ReadFile(f)
 				for line := range strings.Lines(string(data)) {
-					if line = strings.TrimSpace(line); strings.HasPrefix(line, "/") {
+					if line = strings.TrimSpace(line); filepath.IsAbs(line) {
 						add(line)
 					}
 				}
@@ -357,7 +357,7 @@ func (b *Box) findEditableInstalls(extra []string) {
 			for _, f := range finders {
 				data, _ := os.ReadFile(f)
 				for _, m := range quoted.FindAllSubmatch(data, -1) {
-					add(filepath.Dir(string(m[1])))
+					add(filepath.Dir(strings.ReplaceAll(string(m[1]), `\\`, `\`)))
 				}
 			}
 		}

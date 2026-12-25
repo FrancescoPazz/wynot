@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"compress/zlib"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
+	"math/rand/v2"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -104,6 +108,50 @@ func TestEnvDiff(t *testing.T) {
 	}
 }
 
+// Windows does not tell Path from PATH, and neither do the programs that set them.
+func TestNamesOfVariables(t *testing.T) {
+	h := hasher([]byte("k"))
+	a := &State{Env: captureEnv([]string{"Path=/a", "Node_Env=test", "=C:=C:\\x"}, h)}
+	b := &State{Env: captureEnv([]string{"PATH=/a", "NODE_ENV=test"}, h)}
+	want := 4
+	if runtime.GOOS == "windows" {
+		want = 0
+	}
+	if d := Diff(a, b); len(d) != want {
+		t.Errorf("got %+v, want %d changes", d, want)
+	}
+	env := []string{"Path=/a", "PATHEXT=.X"}
+	if got := WithVar(env, "PATH", nil); len(got) != 1+want/4 {
+		t.Errorf("got %q", got)
+	}
+	old := "/b"
+	if got := WithVar(env, "PATHEXT", &old); !slices.Equal(got, []string{"Path=/a", "PATHEXT=/b"}) {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestPorts(t *testing.T) {
+	for _, addr := range []string{"127.0.0.1", "[::1]"} {
+		var l net.Listener
+		port := 0
+		for i := 0; l == nil && i < 50; i++ {
+			port = 20000 + rand.IntN(10000)
+			l, _ = net.Listen("tcp", fmt.Sprintf("%s:%d", addr, port))
+		}
+		if l == nil {
+			t.Logf("%s cannot be used here", addr)
+			continue
+		}
+		if !slices.Contains(listeningPorts(), port) {
+			t.Errorf("%s: port %d is missing", addr, port)
+		}
+		l.Close()
+		if slices.Contains(listeningPorts(), port) {
+			t.Errorf("%s: port %d is still there", addr, port)
+		}
+	}
+}
+
 func TestSurroundingsDiff(t *testing.T) {
 	old := &State{
 		Ports: []int{5432, 6379}, Tools: map[string]string{"node": "22.1.0"},
@@ -144,19 +192,6 @@ func TestDotenv(t *testing.T) {
 	}
 }
 
-func TestPortParsers(t *testing.T) {
-	set := map[int]bool{}
-	parseProcNet("  sl  local_address rem_address   st\n   0: 0100007F:1538 00000000:0000 0A 0\n   1: 0100007F:1F90 0100007F:0001 01 0\n", set)
-	if len(set) != 1 || !set[5432] {
-		t.Fatalf("proc: %v", set)
-	}
-	set = map[int]bool{}
-	parseNetstat("Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)\ntcp4       0      0  127.0.0.1.5432         *.*                    LISTEN\ntcp6       0      0  *.3000                 *.*                    LISTEN\ntcp4       0      0  10.0.0.2.51234    1.1.1.1.443    ESTABLISHED\n", set)
-	if len(set) != 2 || !set[5432] || !set[3000] {
-		t.Fatalf("netstat: %v", set)
-	}
-}
-
 func TestPackages(t *testing.T) {
 	d := t.TempDir()
 	write := func(p, s string) {
@@ -173,8 +208,10 @@ func TestPackages(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 	write("node_modules/.package-lock.json", `{"packages":{"node_modules/a":{"version":"1.2.0"},"node_modules/a/node_modules/c":{"version":"3.0.0"},"packages/x":{"version":"0"}}}`)
+	os.Rename(filepath.Join(d, ".venv"), filepath.Join(d, "old"))
+	write("venv/Lib/site-packages/flask-3.1.1.dist-info/METADATA", "") // the way it looks on Windows
 	got = capturePackages(d, d)
-	if got["npm a"] != "1.2.0" || got["npm a/node_modules/c"] != "3.0.0" || len(got) != 3 {
+	if got["pip flask"] != "3.1.1" || got["npm a"] != "1.2.0" || got["npm a/node_modules/c"] != "3.0.0" || len(got) != 3 {
 		t.Fatalf("got %v", got)
 	}
 }

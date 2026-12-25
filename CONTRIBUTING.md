@@ -4,9 +4,11 @@ You need Go 1.25 or later and Git. There are no other dependencies, and it shoul
 
     go test ./...
 
-The shell hook tests also want `python3`, and skip the shells you do not have.
+The shell hook tests skip the shells you do not have. On macOS and Linux they also want `python3`.
 
-On Windows only part of the tests run for now, while [support for it](https://github.com/FrancescoPazz/wynot/issues/1) is being written.
+On Windows the tests use the `sh` that comes with Git. The program itself still tells you to use WSL there, until [support for Windows](https://github.com/FrancescoPazz/wynot/issues/1) is ready. To try it as it is now:
+
+    go build -ldflags "-X main.unsupported=" .
 
 **wynot blamed the wrong thing?** That is the most useful bug report there is. Please include what it printed and, if you can, a repository where it happens.
 
@@ -21,7 +23,7 @@ On Windows only part of the tests run for now, while [support for it](https://gi
 | `internal/gitx` | Snapshots of a project through Git, without touching its `.git` |
 | `internal/state` | Everything around the code: variables, versions, packages, services |
 | `internal/store` | What is remembered between runs |
-| `internal/shell` | Hooks for zsh, bash and fish |
+| `internal/shell` | Hooks for zsh, bash, fish and PowerShell |
 | `internal/fsx` | What differs between file systems: links, permissions, files in use |
 | `internal/gittest` | Small projects for the tests |
 

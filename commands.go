@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -79,7 +81,7 @@ func runCommand(ctx context.Context, o options, args []string) (int, error) {
 	line := shell.Join(args)
 	if _, simple := shell.Words(args[0]); len(args) == 1 && (!simple || strings.ContainsAny(args[0], " \t")) {
 		// wynot 'make && ./run' is a line for the shell, not a program name.
-		c, line = sandbox.Command{Line: args[0], Shell: "/bin/sh"}, args[0]
+		c, line = sandbox.Command{Line: args[0], Shell: userShell()}, args[0]
 	}
 	j, err := newJob(c, line)
 	if err != nil {
@@ -108,7 +110,7 @@ func runCommand(ctx context.Context, o options, args []string) (int, error) {
 			return 0, err
 		}
 		if p.Live {
-			p.Line("%s %s", p.Green("✓"), p.Dim("It works. If it ever stops, run this again to see why."))
+			p.Line("%s %s", p.Green(ui.Check), p.Dim("It works. If it ever stops, run this again to see why."))
 		}
 		if o.json {
 			printJSON(j.line, &hunt.Result{Status: "passed", Runs: 1, Seconds: took.Seconds()})
@@ -132,12 +134,7 @@ func runCommand(ctx context.Context, o options, args []string) (int, error) {
 
 // runAttached runs the command for real, exactly as if wynot was not there.
 func runAttached(j *job, quiet bool) (code int, interrupted bool) {
-	argv := j.cmd.Args
-	if len(argv) == 0 {
-		argv = []string{j.cmd.Shell, "-c", j.cmd.Line}
-	}
-	cmd := exec.Command(argv[0], argv[1:]...)
-	cmd.Dir = j.wd()
+	cmd := j.cmd.Exec(context.Background(), j.wd(), nil, nil)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if quiet { // standard output is for the result only
 		cmd.Stdout = os.Stderr
@@ -167,9 +164,9 @@ func search(ctx context.Context, o options, j *job, proj *store.Project, e *stor
 		Command: j.cmd, Dir: j.dir, Now: now, Ref: o.good, MaxRuns: o.maxRuns, Timeout: o.timeout,
 	}
 	for _, k := range o.keep {
-		abs, err := filepath.Abs(k)
-		if err != nil {
-			return err
+		abs := k
+		if !filepath.IsAbs(k) {
+			abs = filepath.Join(j.wd(), k)
 		}
 		rel, err := filepath.Rel(j.repo.Root, abs)
 		if err != nil || strings.HasPrefix(rel, "..") {
@@ -178,7 +175,7 @@ func search(ctx context.Context, o options, j *job, proj *store.Project, e *stor
 		if _, err := os.Lstat(abs); err != nil {
 			return fmt.Errorf("--keep %s: no such file", k)
 		}
-		opt.Keep = append(opt.Keep, rel)
+		opt.Keep = append(opt.Keep, filepath.ToSlash(rel))
 	}
 	if e != nil && e.Good != "" {
 		if good, err := proj.State(e.Good); err == nil {
@@ -186,19 +183,13 @@ func search(ctx context.Context, o options, j *job, proj *store.Project, e *stor
 		}
 	}
 	opt.RunAgain = func(ctx context.Context) bool {
-		argv := j.cmd.Args
-		if len(argv) == 0 {
-			argv = []string{j.cmd.Shell, "-c", j.cmd.Line}
-		}
 		limit := opt.Timeout
 		if limit == 0 {
 			limit = 10 * time.Minute
 		}
 		ctx, cancel := context.WithTimeout(ctx, limit)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-		cmd.Dir = j.wd()
-		return cmd.Run() == nil
+		return j.cmd.Exec(ctx, j.wd(), nil, nil).Run() == nil
 	}
 
 	prog := &ui.Progress{Printer: p}
@@ -252,16 +243,16 @@ func explain(ctx context.Context, o options) (int, error) {
 	if e == nil {
 		p.Line("I have not seen anything fail here.")
 		p.Line("Put %s in front of a command that stopped working: %s", p.Cyan("wynot"), p.Cyan("wynot npm test"))
-		p.Line("To skip that step from now on, add the shell hook: %s", p.Cyan("wynot init zsh"))
+		p.Line("To skip that step from now on, add the shell hook: %s", p.Cyan("wynot init "+commonShell))
 		return 0, nil
 	}
 	c := sandbox.Command{Line: e.Command, Shell: e.Shell}
 	if e.Shell == "" || e.Shell == "/bin/sh" {
-		c.Shell = "/bin/sh"
-	} else if path, err := exec.LookPath(e.Shell); err == nil {
+		c.Shell = userShell()
+	} else if path, err := findShell(e.Shell); err == nil {
 		c.Shell = path
 	}
-	if w, ok := shell.Words(e.Command); ok && len(w) > 0 {
+	if w, ok := shell.Words(e.Command); ok && len(w) > 0 && wordsAgree(e.Shell) {
 		if _, err := exec.LookPath(w[0]); err == nil {
 			c = sandbox.Command{Args: w} // no aliases or functions involved
 		}
@@ -339,15 +330,14 @@ func yes(ctx context.Context) bool {
 // hook is called by the shell after every command, so it has to be quick. The
 // actual work happens in a separate process.
 func hook(args []string) error {
-	if len(args) != 3 {
-		return errors.New("usage: wynot hook <exit code> <shell> <command>")
+	code, sh, line, err := seen(args)
+	if err != nil {
+		return err
 	}
-	code, err := strconv.Atoi(args[0])
-	line := args[2]
-	if err != nil || !shell.Worth(line) || code == 126 || code > 128 { // interrupted, or stopped with Ctrl-Z
+	if !shell.Worth(line) || interrupted(code, sh) || isPowerShell(sh) && strings.ContainsAny(line[:1], `"'`) { // just a text
 		return nil
 	}
-	j, err := newJob(sandbox.Command{Line: line, Shell: args[1]}, line)
+	j, err := newJob(sandbox.Command{Line: line, Shell: sh}, line)
 	if err != nil {
 		return nil // not in a project
 	}
@@ -361,7 +351,7 @@ func hook(args []string) error {
 		}
 		if os.Getenv("WYNOT_QUIET") == "" {
 			p := ui.NewPrinter(os.Stderr)
-			fmt.Fprintf(os.Stderr, "%s\n", p.Dim("↯ this worked "+ui.Ago(e.GoodAt, time.Now())+". To find what broke it: ")+p.Cyan("wynot"))
+			fmt.Fprintf(p.W, "%s\n", p.Dim(ui.Hint+" this worked "+ui.Ago(e.GoodAt, time.Now())+". To find what broke it: ")+p.Cyan("wynot"))
 		}
 	}
 	self, err := os.Executable()
@@ -373,12 +363,45 @@ func hook(args []string) error {
 	return cmd.Start()
 }
 
+// seen reads what a hook reports: exit code, shell and command.
+func seen(args []string) (code int, sh, line string, err error) {
+	if len(args) != 3 {
+		return 0, "", "", errors.New("usage: wynot hook <exit code> <shell> <command>")
+	}
+	if code, err = strconv.Atoi(args[0]); err != nil {
+		return 0, "", "", err
+	}
+	sh, line = args[1], args[2]
+	if isPowerShell(sh) { // see hook.ps1
+		b, err := base64.StdEncoding.DecodeString(line)
+		return code, sh, string(b), err
+	}
+	return code, sh, line, nil
+}
+
+func isPowerShell(sh string) bool { return sh == "powershell" || sh == "pwsh" }
+
+// interrupted reports whether a command was stopped with Ctrl-C or Ctrl-Z,
+// which says nothing about it.
+func interrupted(code int, sh string) bool {
+	if runtime.GOOS == "windows" && isPowerShell(sh) {
+		return code == -1073741510 // 0xC000013A, and any other code is up to the program
+	}
+	return code == 126 || code > 128
+}
+
+// wordsAgree reports whether shell.Words reads a line the way sh does.
+func wordsAgree(sh string) bool {
+	return runtime.GOOS != "windows" || sh == "" || isPowerShell(sh)
+}
+
 // record stores what the hook saw.
 func record(args []string) error {
-	if len(args) != 3 {
-		return errors.New("record is for internal use")
+	code, sh, line, err := seen(args)
+	if err != nil {
+		return err
 	}
-	j, err := newJob(sandbox.Command{Line: args[2], Shell: args[1]}, args[2])
+	j, err := newJob(sandbox.Command{Line: line, Shell: sh}, line)
 	if err != nil {
 		return err
 	}
@@ -391,7 +414,7 @@ func record(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := proj.Record(j.id(), j.entry, args[0] == "0", s); err != nil {
+	if err := proj.Record(j.id(), j.entry, code == 0, s); err != nil {
 		return err
 	}
 	return proj.Clean(j.repo)
@@ -486,7 +509,7 @@ func undo() error {
 		} else if f.From == nil {
 			what = "restored"
 		}
-		p.Line("%s %s %s", p.Green("✓"), what, p.Bold(f.Path))
+		p.Line("%s %s %s", p.Green(ui.Check), what, p.Bold(f.Path))
 	}
 	p.Line("%s", p.Dim("Run wynot undo again to put it back."))
 	return nil

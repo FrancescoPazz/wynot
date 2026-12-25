@@ -624,10 +624,7 @@ func (h *hunter) undo(files map[string]*sandbox.File, env []state.Change) config
 	for _, e := range env {
 		switch e.Kind {
 		case state.Env:
-			c.env = slices.DeleteFunc(c.env, func(kv string) bool { return strings.HasPrefix(kv, e.Name+"=") })
-			if e.OldText != nil {
-				c.env = append(c.env, e.Name+"="+*e.OldText)
-			}
+			c.env = state.WithVar(c.env, e.Name, e.OldText)
 		case state.Dotenv:
 			if e.Name == e.File {
 				c.files[e.File] = nil
@@ -705,8 +702,7 @@ func (h *hunter) keep(p string) bool {
 
 // asCheckedOut turns stored content into what Git would write to disk.
 func (h *hunter) asCheckedOut(c gitx.Change, data []byte) (*sandbox.File, error) {
-	switch c.OldMode {
-	case "120000":
+	if c.OldMode == "120000" && !h.repo.LinksAreFiles() {
 		return &sandbox.File{Data: data, Mode: fs.ModeSymlink}, nil
 	}
 	mode := fs.FileMode(0o644)

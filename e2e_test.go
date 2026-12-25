@@ -1,4 +1,4 @@
-//go:build unix
+//go:build unix || windows
 
 package main
 
@@ -8,6 +8,7 @@ import (
 	"compress/zlib"
 	"encoding/base64"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -15,30 +16,53 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/FrancescoPazz/wynot/internal/hunt"
 )
 
+const windows = runtime.GOOS == "windows"
+
 var binary string
 
-func TestMain(m *testing.M) {
+func TestMain(m *testing.M) { os.Exit(testMain(m)) }
+
+func testMain(m *testing.M) int {
 	dir, err := os.MkdirTemp("", "bin-")
 	if err != nil {
 		panic(err)
 	}
-	binary = filepath.Join(dir, "wynot")
-	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
-		fmt.Fprintf(os.Stderr, "%s", out)
-		os.Exit(1)
+	defer os.RemoveAll(dir)
+	binary = filepath.ToSlash(filepath.Join(dir, "wynot"))
+	if windows {
+		binary += ".exe"
+		flag.Set("test.parallel", "4") // each test starts dozens of programs, which can use up the memory
+		// The tests are written for sh. Git for Windows comes with one.
+		git, err := exec.Command("git", "--exec-path").Output()
+		if err != nil {
+			panic(err)
+		}
+		os.Setenv("PATH", filepath.Join(strings.TrimSpace(string(git)), "../../../usr/bin")+";"+os.Getenv("PATH"))
+		// All shells of Git share the /tmp of the first one. Without this shell, that
+		// is the temporary directory of some test, and the others complain once it is gone.
+		first := exec.Command("sh", "-c", "echo; read x")
+		in, _ := first.StdinPipe()
+		out, _ := first.StdoutPipe()
+		if err := first.Start(); err != nil {
+			panic(err)
+		}
+		out.Read(make([]byte, 1)) // it is running
+		defer in.Close()
 	}
-	code := m.Run()
-	os.RemoveAll(dir)
-	os.Exit(code)
+	if out, err := exec.Command("go", "build", "-ldflags", "-X main.unsupported=", "-o", binary, ".").CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "%s", out)
+		return 1
+	}
+	return m.Run()
 }
 
 type project struct {
@@ -51,7 +75,8 @@ func newProject(t *testing.T, script string) *project {
 	t.Helper()
 	root := t.TempDir()
 	p := &project{T: t, dir: filepath.Join(root, "app"), env: append(os.Environ(),
-		"WYNOT_HOME="+filepath.Join(root, "data"), "TMPDIR="+filepath.Join(root, "tmp"),
+		"WYNOT_HOME="+filepath.Join(root, "data"), "TMPDIR="+filepath.Join(root, "tmp"), "TEMP="+filepath.Join(root, "tmp"), "TMP="+filepath.Join(root, "tmp"),
+		"MSYS=winsymlinks:nativestrict",
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_AUTHOR_NAME=Ada", "GIT_AUTHOR_EMAIL=a@a", "GIT_COMMITTER_NAME=Ada", "GIT_COMMITTER_EMAIL=a@a")}
 	os.Mkdir(p.dir, 0o755)
@@ -71,9 +96,22 @@ func (p *project) sh(script string) string {
 	return string(out)
 }
 
+// forSh makes sure that sh runs a line, also where wynot would use another shell.
+func forSh(args []string) []string {
+	i := 0
+	for i < len(args) && strings.HasPrefix(args[i], "--") {
+		i += 2 // all of them have a value here
+	}
+	if windows && i == len(args)-1 {
+		return append(slices.Clone(args[:i]), "sh", "-c", args[i])
+	}
+	return args
+}
+
 // wynot runs the program in a subdirectory and decodes its JSON output.
 func (p *project) in(sub string, args ...string) (*hunt.Result, string) {
 	p.Helper()
+	args = forSh(args)
 	cmd := exec.Command(binary, append([]string{"--json"}, args...)...)
 	cmd.Dir, cmd.Env = filepath.Join(p.dir, sub), p.env
 	var out, errb bytes.Buffer
@@ -128,6 +166,7 @@ chmod +x check.sh
 `
 
 func TestUncommittedLine(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, checker+`for i in 1 2 3 4 5 6; do printf 'a\nb\nc\nd\n' > $i.txt; done; git add .; git commit -qm one
 		for i in 1 2 3 4 5 6; do printf 'a\nx\ny\nd\ne\n' > $i.txt; done; printf 'a\nx\nBUG\nd\ne\n' > 4.txt`)
 	r, log := p.wynot("./check.sh")
@@ -140,6 +179,7 @@ func TestUncommittedLine(t *testing.T) {
 }
 
 func TestFindsCommitFarBack(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, checker+`echo ok > a.txt; git add .; git commit -qm start
 		for i in $(seq 1 12); do echo $i >> log.txt; git add .; git commit -qm "c$i"; done
 		printf 'ok\nBUG\n' > a.txt; echo n > n.txt; git add .; git commit -qm "the bad one"
@@ -153,6 +193,7 @@ func TestFindsCommitFarBack(t *testing.T) {
 
 // The broken lines moved since: the report must show where they are now.
 func TestCulpritFollowsLaterEdits(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, checker+`printf '1\n2\n3\n' > a.txt; git add .; git commit -qm start
 		printf '1\nBUG\n3\n' > a.txt; git commit -qam bad; printf 'new\nnew\n1\nBUG\n3\n' > a.txt; git commit -qam later`)
 	r, log := p.wynot("./check.sh")
@@ -161,6 +202,7 @@ func TestCulpritFollowsLaterEdits(t *testing.T) {
 }
 
 func TestBrokenTwice(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, checker+`echo 1 > a.txt; echo 1 > b.txt; git add .; git commit -qm start
 		echo BUG > a.txt; git commit -qam first; echo BUG > b.txt; git commit -qam second`)
 	r, log := p.wynot("./check.sh")
@@ -172,6 +214,7 @@ func TestBrokenTwice(t *testing.T) {
 
 // The commit that broke it can be told, but the lines are different by now.
 func TestEditedSince(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, checker+`echo 1 > a.txt; git add .; git commit -qm start; echo BUG > a.txt; git commit -qam first; echo BUG2 > a.txt; git commit -qam second`)
 	r, log := p.wynot("! grep -q BUG a.txt")
 	p.expect(r, log, hunt.Found, "a.txt:1")
@@ -181,6 +224,7 @@ func TestEditedSince(t *testing.T) {
 }
 
 func TestTwoChangesTogether(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, `printf '#!/bin/sh\n! { grep -q X a && grep -q Y b; }\n' > t; chmod +x t; touch a b c d; git add .; git commit -qm 1
 		echo c > c; echo d > d; echo X > a; echo Y > b`)
 	r, log := p.wynot("./t") // undoing either one is enough, so one is the minimal answer
@@ -193,6 +237,7 @@ func TestTwoChangesTogether(t *testing.T) {
 }
 
 func TestFileLevelCulprits(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct{ setup, change, cmd, path, detail string }{
 		"new":     {"touch a", "echo x > bad", "test ! -e bad", "bad", "is new"},
 		"deleted": {"echo x > need; touch a", "rm need", "test -e need", "need", "was deleted"},
@@ -200,9 +245,13 @@ func TestFileLevelCulprits(t *testing.T) {
 		"mode":    {"printf '#!/bin/sh\n' > run; chmod +x run", "chmod -x run", "./run", "run", "has different permissions"},
 		"binary":  {`printf 'a\0b' > bin`, `printf 'a\0c' > bin`, "grep -q b bin", "bin", "changed"},
 		"symlink": {"echo 1 > x; echo 2 > y; ln -s x l", "ln -sf y l", "grep -q 1 l", "l", "changed"},
-		"space":   {"touch a", "mkdir 'a b'; echo x > 'a b/ü \"c'", "test ! -d 'a b'", "a b/ü \"c", "is new"},
+		"space":   {"touch a", "mkdir 'a b'; echo x > 'a b/ü c'", "test ! -d 'a b'", "a b/ü c", "is new"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if windows && name == "mode" {
+				t.Skip("Windows has no such permission")
+			}
 			p := newProject(t, c.setup+"; echo z > z; git add .; git commit -qm 1; echo zz > z; "+c.change)
 			r, log := p.wynot(c.cmd)
 			p.expect(r, log, hunt.Found, c.path)
@@ -213,7 +262,20 @@ func TestFileLevelCulprits(t *testing.T) {
 	}
 }
 
+// Without the privilege to make links, Git for Windows writes a file with the target in it.
+func TestLinksThatAreFiles(t *testing.T) {
+	t.Parallel()
+	p := newProject(t, `git config core.symlinks false; printf x > l; id=$(git hash-object -w l); printf y > m; echo 1 > f
+		git add f; git update-index --add --cacheinfo "120000,$id,l"; git commit -qm 1; printf y > l; echo 2 > f`)
+	r, log := p.wynot(`test ! -L l && test "$(cat l)" = x`)
+	p.expect(r, log, hunt.Found, "l:1")
+	p.sh(`rm l; git update-index --remove l`)
+	r, log = p.wynot(`test ! -L l && test -e l`)
+	p.expect(r, log, hunt.Found, "l")
+}
+
 func TestSingleLineInsideABlock(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, checker+`echo 1 > a.txt; git add .; git commit -qm 1; { echo 1; seq 100 119; echo BUG; seq 200 219; } > a.txt`)
 	r, log := p.wynot("./check.sh")
 	p.expect(r, log, hunt.Found, "a.txt:22")
@@ -225,6 +287,7 @@ func TestSingleLineInsideABlock(t *testing.T) {
 // A new test fails because of an older bug. The test is what changed, but not
 // what anyone wants to hear about.
 func TestLooksBehindNewTests(t *testing.T) {
+	t.Parallel()
 	const run = `for f in test/*; do sh "$f" || exit 1; done`
 	setup := `mkdir test; echo true > test/old; echo 1 > lib; echo 1 > other; git add .; git commit -qm 1; echo 2 > other; git commit -qam 2
 		echo 2 > lib; git commit -qam 3; echo 3 > other; git commit -qam 4; `
@@ -234,6 +297,7 @@ func TestLooksBehindNewTests(t *testing.T) {
 		"edited":      `echo 'grep -q 1 lib' >> test/old`,
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			p := newProject(t, setup+more)
 			r, log := p.wynot(run)
 			p.expect(r, log, hunt.Found, "lib:1")
@@ -263,6 +327,7 @@ func TestLooksBehindNewTests(t *testing.T) {
 // Commit 3 is broken in its own way and is repaired by commit 5. The bug that
 // matters now came with commit 7.
 func TestIgnoresCommitsBrokenForOtherReasons(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, checker+`echo 1 > a.txt; echo 1 > ok; git add .; git commit -qm 0
 		for i in 1 2; do echo $i > n; git add .; git commit -qm $i; done
 		rm ok; git commit -qam 3; echo 4 > n; git commit -qam 4; echo 1 > ok; git add .; git commit -qm 5; echo 6 > n; git commit -qam 6
@@ -277,6 +342,7 @@ func TestIgnoresCommitsBrokenForOtherReasons(t *testing.T) {
 // Here the bug arrives in a commit that cannot be tested, because it is also
 // broken in another way.
 func TestBugHiddenByABrokenCommit(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, checker+`echo 1 > a.txt; echo 1 > ok; git add .; git commit -qm 0; echo 1 > n; git add .; git commit -qm 1
 		rm ok; echo BUG > a.txt; git commit -qam 2; echo 3 > n; git commit -qam 3; echo 1 > ok; git add .; git commit -qm 4; echo 5 > n; git commit -qam 5`)
 	r, log := p.wynot(`test -e ok || { echo "error: ok is missing"; exit 1; }; ./check.sh`)
@@ -287,6 +353,7 @@ func TestBugHiddenByABrokenCommit(t *testing.T) {
 }
 
 func TestEnvironment(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, `echo .env > .gitignore; touch f; git add .; git commit -qm 1; echo A=1 > .env`)
 	const cmd = `test "$MODE" != bad && ! grep -q BAD .env && test "$NODE_ENV" = test`
 	base := p.env
@@ -321,6 +388,7 @@ func TestEnvironment(t *testing.T) {
 
 // Whatever happens, secrets must not end up in wynot's own files.
 func TestSecretsAreNeverStored(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, `echo .env > .gitignore; echo 1 > f; git add .; git commit -qm 1; echo A=hunter2 > .env; echo hunter2 > server.key`)
 	p.env = append(p.env, "MY_TOKEN=hunter2")
 	const cmd = `! grep -q BAD .env && grep -q 1 f`
@@ -368,6 +436,7 @@ func (p *project) noSecrets(secret string) {
 }
 
 func TestNotYourCode(t *testing.T) {
+	t.Parallel()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	for err == nil && l.Addr().(*net.TCPAddr).Port >= 32768 { // find a low port
 		l.Close()
@@ -378,7 +447,7 @@ func TestNotYourCode(t *testing.T) {
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 	p := newProject(t, `echo .env > .gitignore; touch f; git add .; git commit -qm 1; echo KEY=1 > .env`)
-	flag := filepath.Join(filepath.Dir(p.dir), "up")
+	flag := filepath.ToSlash(filepath.Join(filepath.Dir(p.dir), "up"))
 	os.WriteFile(flag, nil, 0o644)
 	cmd := fmt.Sprintf(`test -e %s || { echo "cannot reach port %d"; exit 1; }`, flag, port)
 	p.wynot(cmd)
@@ -393,8 +462,9 @@ func TestNotYourCode(t *testing.T) {
 }
 
 func TestNothingChanged(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, `touch f; git add .; git commit -qm 1`)
-	flag := filepath.Join(filepath.Dir(p.dir), "up")
+	flag := filepath.ToSlash(filepath.Join(filepath.Dir(p.dir), "up"))
 	os.WriteFile(flag, nil, 0o644)
 	p.wynot("test -e " + flag)
 	os.Remove(flag)
@@ -403,8 +473,9 @@ func TestNothingChanged(t *testing.T) {
 }
 
 func TestFlaky(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, `echo 1 > f; git add .; git commit -qm 1; echo 2 > f`)
-	n := filepath.Join(filepath.Dir(p.dir), "n")
+	n := filepath.ToSlash(filepath.Join(filepath.Dir(p.dir), "n"))
 	// Fails only the first time.
 	r, log := p.wynot("test -e " + n + " || { touch " + n + "; false; }")
 	p.expect(r, log, hunt.Flaky)
@@ -417,6 +488,7 @@ func TestFlaky(t *testing.T) {
 }
 
 func TestStaleFiles(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, `printf 'dist\n.cache\n' > .gitignore; echo 1 > f; git add .; git commit -qm 1; echo 2 > f; mkdir .cache; echo old > .cache/x`)
 	r, log := p.wynot("! grep -q old .cache/x")
 	p.expect(r, log, hunt.CleanCopy)
@@ -429,6 +501,7 @@ func TestStaleFiles(t *testing.T) {
 }
 
 func TestNoWorkingVersion(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, `echo 1 > f; git add .; git commit -qm 1; echo 2 > f; git commit -qam 2; echo 3 > f`)
 	r, log := p.wynot("false")
 	p.expect(r, log, hunt.NoBaseline)
@@ -441,6 +514,7 @@ func TestNoWorkingVersion(t *testing.T) {
 }
 
 func TestRecordedPassBeatsHistory(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, checker+`echo 1 > a.txt; git add .; git commit -qm 1; echo wip > a.txt; echo w > w.txt`)
 	p.wynot("./check.sh")
 	p.sh(`printf 'wip\nBUG\n' > a.txt; echo ww > w.txt; git add .; git commit -qm 2; echo 3 > c.txt; git add .; git commit -qm 3`)
@@ -452,6 +526,7 @@ func TestRecordedPassBeatsHistory(t *testing.T) {
 }
 
 func TestGoodVersionOnAnotherBranch(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, checker+`echo 1 > a.txt; echo 1 > b.txt; git add .; git commit -qm 1; git checkout -qb other; echo 2 > b.txt; git commit -qam o
 		git checkout -q main; echo BUG > a.txt; git commit -qam 2`)
 	r, log := p.wynot("--good", "other", "./check.sh")
@@ -462,6 +537,7 @@ func TestGoodVersionOnAnotherBranch(t *testing.T) {
 }
 
 func TestLostRecordingFallsBackToHistory(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, checker+`echo 1 > a.txt; git add .; git commit -qm 1; echo unsaved > b.txt`)
 	p.wynot("./check.sh")
 	p.sh(`echo BUG > a.txt; rm -rf ../data/projects/*/objects/??`)
@@ -473,6 +549,7 @@ func TestLostRecordingFallsBackToHistory(t *testing.T) {
 }
 
 func TestSubdirectoryAndCRLF(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, `git config core.autocrlf true; mkdir -p pkg/sub; printf 'a\r\nb\r\nc\r\n' > pkg/f; printf '#!/bin/sh\n' > pkg/sub/s; git add . 2>/dev/null; git commit -qm 1
 		printf 'a\r\nBUG\r\nc\r\nd\r\n' > pkg/f`)
 	r, log := p.in("pkg/sub", `! grep -q BUG ../f && test "$(tr -cd '\r' < ../f | wc -c)" -ge 3`)
@@ -504,10 +581,11 @@ func TestMixedLineEndings(t *testing.T) {
 }
 
 func TestWithoutGit(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, checker+`echo 1 > a.txt; echo all: > Makefile`)
 	p.sh(`mv .git ../gone`)
 	run := func() string {
-		cmd := exec.Command(binary, "./check.sh")
+		cmd := exec.Command(binary, forSh([]string{"./check.sh"})...)
 		cmd.Dir, cmd.Env = p.dir, p.env
 		out, _ := cmd.CombinedOutput()
 		return string(out)
@@ -523,6 +601,7 @@ func TestWithoutGit(t *testing.T) {
 }
 
 func TestExitCodeAndOutputPassThrough(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, `touch f; git add .; git commit -qm 1`)
 	cmd := exec.Command(binary, "sh", "-c", "cat; echo err >&2; exit 7")
 	cmd.Dir, cmd.Env, cmd.Stdin = p.dir, p.env, strings.NewReader("in")
@@ -533,8 +612,9 @@ func TestExitCodeAndOutputPassThrough(t *testing.T) {
 }
 
 func TestRiskyCommandsAreNotRepeated(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, `printf '#!/bin/sh\necho x >> "$OUT"; false\n' > deploy.sh; chmod +x deploy.sh; git add .; git commit -qm 1`)
-	out := filepath.Join(filepath.Dir(p.dir), "out")
+	out := filepath.ToSlash(filepath.Join(filepath.Dir(p.dir), "out"))
 	p.env = append(p.env, "OUT="+out)
 	_, log := p.wynot("./deploy.sh")
 	if b, _ := os.ReadFile(out); string(b) != "x\n" || !strings.Contains(log, "--yes") {
@@ -545,6 +625,7 @@ func TestRiskyCommandsAreNotRepeated(t *testing.T) {
 // The copy has to build from scratch, which can take much longer than a run in
 // the project. That must not be mistaken for a failure.
 func TestSlowFirstRun(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, checker+`echo target > .gitignore; echo 1 > a.txt; echo 1 > b.txt; git add .; git commit -qm 1; echo BUG > a.txt; echo 2 > b.txt
 		mkdir target; dd if=/dev/zero of=target/big bs=1048576 count=70 2>/dev/null; touch target/built`)
 	r, log := p.wynot("test -e target/built || { sleep 2; mkdir -p target; touch target/built; }; ./check.sh")
@@ -552,6 +633,7 @@ func TestSlowFirstRun(t *testing.T) {
 }
 
 func TestTimeout(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, `echo 1 > f; echo 1 > g; git add .; git commit -qm 1; echo 2 > f; echo 2 > g`)
 	// Undoing g makes it hang, undoing f makes it work.
 	r, log := p.wynot("--timeout", "500ms", "grep -q 1 g && sleep 30; grep -q 1 f")
@@ -561,6 +643,7 @@ func TestTimeout(t *testing.T) {
 }
 
 func TestMaxRuns(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, checker+`for i in $(seq 30); do echo 1 > $i.txt; done; git add .; git commit -qm 1; for i in $(seq 30); do echo 2 > $i.txt; done; echo BUG > 17.txt`)
 	r, log := p.wynot("--max-runs", "4", "./check.sh")
 	if r == nil || r.Status != hunt.StoppedEarly || r.Runs != 4 || len(r.Culprits) == 0 || len(r.Culprits) > 15 {
@@ -569,25 +652,35 @@ func TestMaxRuns(t *testing.T) {
 }
 
 func TestInterruptCleansUp(t *testing.T) {
+	t.Parallel()
 	p := newProject(t, `echo 1 > f; git add .; git commit -qm 1; echo 2 > f`)
-	ready := filepath.Join(filepath.Dir(p.dir), "ready")
-	cmd := exec.Command(binary, fmt.Sprintf(`test -e %s && sleep 47; touch %s; false`, ready, ready))
+	ready := filepath.ToSlash(filepath.Join(filepath.Dir(p.dir), "ready"))
+	beat := ready + ".beat"
+	cmd := exec.Command(binary, forSh([]string{fmt.Sprintf(`test -e %s && while sleep 0.05; do echo >> %s; done; touch %s; false`, ready, beat, ready)})...)
 	cmd.Dir, cmd.Env = p.dir, p.env
+	interruptible(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
+	}
+	beats := func() int64 {
+		if fi, err := os.Stat(beat); err == nil {
+			return fi.Size()
+		}
+		return 0
 	}
 	copies := func() []string {
 		m, _ := filepath.Glob(filepath.Join(filepath.Dir(p.dir), "tmp", "wynot-*"))
 		return m
 	}
-	for i := 0; len(copies()) == 0; i++ {
-		if i > 100 {
+	for i := 0; len(copies()) == 0 || beats() == 0; i++ {
+		if i > 200 {
 			t.Fatal("never started")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	time.Sleep(200 * time.Millisecond)
-	cmd.Process.Signal(syscall.SIGINT)
+	if err := interrupt(cmd); err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan struct{})
 	go func() { cmd.Wait(); close(done) }()
 	select {
@@ -598,7 +691,10 @@ func TestInterruptCleansUp(t *testing.T) {
 	if c := copies(); len(c) > 0 {
 		t.Fatalf("left %v", c)
 	}
-	if out, _ := exec.Command("pgrep", "-f", "sleep 47").Output(); len(out) > 0 {
-		t.Fatalf("left processes %s", out)
+	time.Sleep(100 * time.Millisecond)
+	before := beats()
+	time.Sleep(300 * time.Millisecond)
+	if beats() != before {
+		t.Fatal("the command is still running")
 	}
 }

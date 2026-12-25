@@ -198,6 +198,13 @@ func (r *Repo) Snapshot() (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
+// LinksAreFiles reports whether Git writes a symbolic link as a file that has
+// its target in it, as it does on Windows without the privilege to make links.
+func (r *Repo) LinksAreFiles() bool {
+	out, _ := r.run(nil, "config", "--type=bool", "--get", "core.symlinks")
+	return strings.TrimSpace(string(out)) == "false"
+}
+
 func (r *Repo) hasIndex() bool {
 	_, err := os.Stat(filepath.Join(r.private, "index"))
 	return err == nil

@@ -10,26 +10,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/FrancescoPazz/wynot/internal/state"
 )
-
-// Command is what the user typed, either as separate arguments or as a line
-// for their shell.
-type Command struct {
-	Args  []string
-	Line  string
-	Shell string // used with Line
-}
-
-func (c Command) argv() []string {
-	if len(c.Args) > 0 {
-		return c.Args
-	}
-	sh := c.Shell
-	if sh == "" {
-		sh = "/bin/sh"
-	}
-	return []string{sh, "-c", c.Line}
-}
 
 // Result is the outcome of one run.
 type Result struct {
@@ -63,17 +46,9 @@ func (b *Box) Run(ctx context.Context, c Command, dir string, environ []string, 
 	wd := filepath.Join(b.Dir, dir)
 	os.MkdirAll(wd, 0o755)
 
-	argv, move := c.argv(), mover(b.Root, b.Dir)
-	mapped := make([]string, len(argv))
-	for i, a := range argv {
-		mapped[i] = move(a)
-	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	env := b.environ(environ, wd)
-	cmd := exec.CommandContext(runCtx, lookPath(mapped[0], env, wd), mapped[1:]...)
-	cmd.Args[0] = mapped[0]
-	cmd.Dir, cmd.Env = wd, env
+	cmd := c.Exec(runCtx, wd, b.environ(environ, wd), mover(b.Root, b.Dir))
 	out := &tail{}
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.WaitDelay = time.Second
@@ -104,7 +79,7 @@ func (b *Box) environ(base []string, wd string) []string {
 	pythonPath := strings.Join(b.pyPath, sep)
 	for _, kv := range base {
 		name, val, _ := strings.Cut(kv, "=")
-		switch sameCase(name) {
+		switch state.VarName(name) {
 		case "PWD", "OLDPWD", "PYTHONDONTWRITEBYTECODE":
 			continue
 		case "PYTHONPATH":
@@ -122,14 +97,6 @@ func (b *Box) environ(base []string, wd string) []string {
 	// Python decides whether a .pyc is fresh by size and whole seconds, which
 	// is not enough when files are swapped this quickly.
 	return append(env, "PWD="+wd, "PYTHONDONTWRITEBYTECODE=1")
-}
-
-// sameCase makes names of variables comparable: on Windows, Path is PATH.
-func sameCase(name string) string {
-	if runtime.GOOS == "windows" {
-		return strings.ToUpper(name)
-	}
-	return name
 }
 
 // mover returns a function that replaces a directory wherever it appears as a
@@ -177,12 +144,17 @@ func lookPath(name string, env []string, wd string) string {
 		return name
 	}
 	for _, kv := range env {
-		if k, p, _ := strings.Cut(kv, "="); sameCase(k) == "PATH" {
+		if k, p, _ := strings.Cut(kv, "="); state.VarName(k) == "PATH" {
 			for _, d := range filepath.SplitList(p) {
 				if full, err := exec.LookPath(filepath.Join(absolute(d, wd), name)); err == nil {
 					return full
 				}
 			}
+		}
+	}
+	if runtime.GOOS == "windows" { // Command Prompt looks here first, but then a file of the project could pose as a tool
+		if full, err := exec.LookPath(filepath.Join(wd, name)); err == nil {
+			return full
 		}
 	}
 	return name
