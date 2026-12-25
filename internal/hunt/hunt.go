@@ -134,7 +134,7 @@ type hunter struct {
 
 	outcomes  map[string]ddmin.Outcome // of each version, compared to now
 	nowOutput string
-	moved     []state.Change // submodules
+	moved     []state.Change // submodules, and what is too large to copy
 	span      []version      // the last that works, up to the first that fails like now
 }
 
@@ -671,7 +671,7 @@ func (h *hunter) overlay(v version) (map[string]*sandbox.File, error) {
 	if o, ok := h.trees[v.tree]; ok {
 		return o, nil
 	}
-	changes, err := h.repo.Diff(v.tree, h.Now.Tree)
+	changes, err := h.diff(v.tree, h.Now.Tree)
 	if err != nil {
 		return nil, errGone
 	}
@@ -687,14 +687,8 @@ func (h *hunter) overlay(v version) (map[string]*sandbox.File, error) {
 	}
 	o := map[string]*sandbox.File{}
 	for _, c := range changes {
-		if h.keep(c.Path) || h.keep(c.OldPath) {
-			continue
-		}
 		if c.Submodule() {
-			m := state.Change{Kind: "submodule", Name: c.Path, Detail: "points to a different commit"}
-			if !slices.Contains(h.moved, m) {
-				h.moved = append(h.moved, m)
-			}
+			h.untested(state.Change{Kind: "submodule", Name: c.Path, Detail: "points to a different commit"})
 			continue
 		}
 		if c.NewSHA != "" && c.Path != c.OldPath || c.OldSHA == "" {
@@ -714,6 +708,32 @@ func (h *hunter) overlay(v version) (map[string]*sandbox.File, error) {
 	}
 	h.trees[v.tree] = o
 	return o, nil
+}
+
+// diff lists what differs between two versions, except what stays as it is now.
+func (h *hunter) diff(from, to string) ([]gitx.Change, error) {
+	changes, err := h.repo.Diff(from, to)
+	var out []gitx.Change
+	for _, c := range changes {
+		if h.keep(c.Path) || h.keep(c.OldPath) {
+			continue
+		}
+		if dir := h.box.Fixed(c.OldPath); dir != "" {
+			h.untested(state.Change{Kind: state.Ignored, Name: dir, Detail: "was not ignored then, and I did not put it back"})
+			if h.box.Fixed(c.Path) != "" {
+				continue
+			}
+			c.OldPath, c.OldSHA, c.OldMode = c.Path, "", "" // moved out of there, so new to the copy
+		}
+		out = append(out, c)
+	}
+	return out, err
+}
+
+func (h *hunter) untested(c state.Change) {
+	if !slices.Contains(h.moved, c) {
+		h.moved = append(h.moved, c)
+	}
 }
 
 func (h *hunter) keep(p string) bool {

@@ -61,6 +61,7 @@ type Box struct {
 	linked   []link           // what is too large to copy
 	hidden   []link           // directories in node_modules that are only there if they can be cloned
 	packages []link           // links in node_modules to other packages
+	fixed    map[string]bool  // the paths of linked and packages in the project, in lower case
 	before   map[string]stamp // the files behind linked, when the copy was made
 }
 
@@ -551,6 +552,20 @@ func (b *Box) paths(overlay map[string]*File) []string {
 
 func (b *Box) write(p string, f *File) error {
 	full := filepath.Join(b.Dir, p)
+	dir := filepath.Dir(full)
+	for {
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+			break
+		}
+		dir = filepath.Dir(dir)
+	}
+	real, err := fsx.Real(dir)
+	if err != nil {
+		return err
+	}
+	if _, ok := inside(b.Dir, real); !ok && real != b.Dir {
+		return fmt.Errorf("%s is behind a link that leads out of the copy", p)
+	}
 	if err := fsx.Retry(func() error { return os.Remove(full) }); err != nil && !os.IsNotExist(err) && f == nil {
 		return err
 	}
@@ -566,7 +581,6 @@ func (b *Box) write(p string, f *File) error {
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		return err
 	}
-	var err error
 	if f.Mode&fs.ModeSymlink != 0 {
 		err = os.Symlink(moveTarget(string(f.Data), filepath.Join(b.Root, p), b.Root, b.Dir), full)
 	} else if err = os.WriteFile(full, f.Data, f.Mode.Perm()|0o200); err == nil {

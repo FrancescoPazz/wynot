@@ -64,13 +64,13 @@ func (h *hunter) newNarrowing(good, bad version, files bool, env []state.Change)
 	if tree == "" {
 		tree = h.Now.Tree
 	}
-	changes, err := h.repo.Diff(good.tree, tree)
+	changes, err := h.diff(good.tree, tree)
 	if err != nil {
 		return nil, err
 	}
 	var fileUnits []unit
 	for _, c := range changes {
-		if c.Submodule() || h.keep(c.Path) || h.keep(c.OldPath) {
+		if c.Submodule() {
 			continue
 		}
 		u := unit{paths: []string{c.Path}}

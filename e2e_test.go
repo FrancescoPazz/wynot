@@ -633,6 +633,43 @@ func TestSlowFirstRun(t *testing.T) {
 	p.expect(r, log, hunt.Found, "a.txt:1")
 }
 
+// Files in directories that Git ignores now, but did not ignore in the versions to try.
+func TestFilesThatWereNotIgnored(t *testing.T) {
+	t.Parallel()
+	const setup = checker + `mkdir -p vendor/pkg uploads src; echo old > vendor/pkg/lib; echo old > uploads/notes; seq 30 > vendor/moved; echo 1 > a.txt; git add a.txt check.sh; `
+	const ignore = `printf 'vendor\nuploads\n' > .gitignore; echo new > vendor/pkg/lib; echo new > uploads/notes; dd if=/dev/zero of=uploads/big bs=1 count=1 seek=70000000 2>/dev/null; `
+	for name, c := range map[string]struct {
+		setup, change string
+		args          []string
+		want          hunt.Status
+		culprits      []string
+	}{
+		"recorded": {"git commit -qm 1; ", ignore + "echo BUG > a.txt", []string{"./check.sh"}, hunt.Found, []string{"a.txt:1"}},
+		"commit": {"git add .; git commit -qm 1; git rm -rq --cached vendor uploads; " + ignore + "git add .; git commit -qm 2; ", "echo BUG > a.txt",
+			[]string{"--good", "HEAD~1", "./check.sh"}, hunt.Found, []string{"a.txt:1"}},
+		"moved": {"git add .; git commit -qm 1; ", "git mv vendor/moved src/moved; echo BUG >> src/moved; git rm -rq --cached vendor uploads; " + ignore,
+			[]string{"! grep -q BUG src/moved"}, hunt.Found, []string{"src/moved"}},
+		"moved there before": {"seq 40 70 > src/gone; git add .; git commit -qm 1; git mv src/gone vendor/moved vendor/pkg; echo 2 > a.txt; git commit -qam 2; git rm -rq --cached vendor uploads; " + ignore + "git add .; git commit -qm 3; ",
+			"echo 3 > a.txt", []string{"test -e src/gone"}, hunt.Found, []string{"vendor/pkg/gone"}}, // "was renamed from src/gone"
+		"to blame": {"git commit -qm 1; ", ignore, []string{"grep old uploads/notes"}, hunt.NotCode, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newProject(t, setup+c.setup)
+			p.wynot(c.args...)
+			p.sh(c.change)
+			r, log := p.wynot(c.args...)
+			if got := p.sh("cat vendor/pkg/lib uploads/notes"); got != "new\nnew\n" {
+				t.Fatalf("the project was changed: %q", got)
+			}
+			p.expect(r, log, c.want, c.culprits...)
+			if name == "to blame" && (len(r.Suspects) != 2 || r.Suspects[0].Name != "uploads" || r.Suspects[1].Name != "vendor") {
+				t.Fatalf("it should say that this was not put back: %+v\n%s", r.Suspects, log)
+			}
+		})
+	}
+}
+
 func TestStopsWhenInstalledPackagesChange(t *testing.T) {
 	t.Parallel()
 	p := newProject(t, checker+`echo node_modules > .gitignore; mkdir -p node_modules/pkg; echo 1 > node_modules/pkg/i.js; echo 1 > a.txt

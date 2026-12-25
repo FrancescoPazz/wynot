@@ -3,6 +3,7 @@ package sandbox
 import (
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,6 +27,11 @@ var maxCloneFiles = 30_000
 // addLinked brings in what fill has left for last.
 func (b *Box) addLinked() error {
 	b.before = b.linkedFiles()
+	b.fixed = map[string]bool{}
+	for _, l := range slices.Concat(b.linked, b.packages) {
+		p, _ := filepath.Rel(b.Dir, l.to)
+		b.fixed[strings.ToLower(filepath.ToSlash(p))] = true
+	}
 	cloned := false
 	clone := func(l link) bool {
 		ok := len(b.before) <= maxCloneFiles && fsx.Clone(l.from, l.to) == nil
@@ -69,6 +75,18 @@ func (b *Box) addLinked() error {
 		return true
 	})
 	return nil
+}
+
+// Fixed returns what p, relative to the project, belongs to if that is too large to
+// copy, and "" otherwise. An older version of the project can have other files there,
+// from before Git ignored them, but writing them would change the project itself.
+func (b *Box) Fixed(p string) string {
+	for ; p != "."; p = path.Dir(p) {
+		if b.fixed[strings.ToLower(p)] { // most disks ignore case
+			return p
+		}
+	}
+	return ""
 }
 
 // own returns the real path of what is at p, unless a link there leads out of the
