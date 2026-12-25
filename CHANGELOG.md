@@ -6,6 +6,7 @@ What changes for people who use `wynot`. Version numbers follow [semantic versio
 
 - **Changed:** on macOS, the throwaway copy has its own installed packages, virtual environments and other large ignored directories, instead of links to the real ones. A command that writes into them, such as `pip install`, no longer changes your project, and `wynot` goes on. This takes no space on the disk, but up to a few seconds. With more than 30,000 files, or on a disk that cannot do it, they are still links ([#14](https://github.com/FrancescoPazz/wynot/issues/14)).
 - **Fixed:** `wynot` did not notice when a command changed packages that Bun or Deno had installed, or the client that `prisma generate` writes. They are in hidden directories of `node_modules` ([#14](https://github.com/FrancescoPazz/wynot/issues/14)).
+- **Fixed:** a relative link to something outside the project, such as `conf -> ../shared/conf`, led nowhere in the throwaway copy. A command that needs it failed there for no good reason ([#31](https://github.com/FrancescoPazz/wynot/issues/31)).
 
 ## [0.3.0](https://github.com/FrancescoPazz/wynot/releases/tag/v0.3.0) - 2026-12-25
 

@@ -358,6 +358,50 @@ func TestNoticesAChangeInTheSameInstant(t *testing.T) {
 	}
 }
 
+// A relative link does not lead to the same place from the copy if that is outside the project.
+func TestLinksOutOfTheProject(t *testing.T) {
+	top, err := fsx.Real(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := filepath.Join(top, "code", "app")
+	gittest.Write(t, top, "far", "far\n", "code/near/new", "new\n", "code/near/old", "old\n", "code/app/in", "original\n", "code/app/.gitignore", "ignored\n")
+	near := filepath.Join("..", "near", "new")
+	if !symlink(t, near, filepath.Join(d, "near")) {
+		t.Skip("needs the privilege to make links")
+	}
+	symlink(t, filepath.Join("..", "..", "..", "far"), filepath.Join(d, "sub", "far"))
+	symlink(t, near, filepath.Join(d, "ignored"))
+	symlink(t, filepath.Join("..", "in"), filepath.Join(d, "sub", "in"))
+	symlink(t, filepath.Join(d, "in"), filepath.Join(d, "absolute"))
+	gittest.Git(t, d, "init", "-q")
+	b := box(t, d)
+	in := &File{Data: []byte("swapped\n"), Mode: 0o644}
+	link := func(target string) *File { return &File{Data: []byte(target), Mode: fs.ModeSymlink} }
+	const cat = "cat near sub/far ignored sub/in absolute"
+	for i, step := range []struct {
+		overlay map[string]*File
+		want    string
+	}{
+		{map[string]*File{"in": in}, "new\nfar\nnew\nswapped\nswapped\n"},
+		{map[string]*File{"in": in, "near": link(filepath.Join("..", "near", "old"))}, "old\nfar\nnew\nswapped\nswapped\n"},
+		{map[string]*File{"near": link("in"), "absolute": link(near)}, "original\nfar\nnew\noriginal\nnew\n"},
+		{nil, "new\nfar\nnew\noriginal\noriginal\n"},
+	} {
+		if err := b.Apply(step.overlay); err != nil {
+			t.Fatal(err)
+		}
+		if r := run(t, b, cat, "rm near sub/far ignored absolute"); !r.Passed || r.Output != step.want { // which the next step has to repair
+			t.Errorf("step %d: got %+v, want %q", i, r, step.want)
+		}
+	}
+	for p, want := range map[string]string{"near": near, "absolute": filepath.Join(d, "in")} {
+		if f, err := b.Read(p); err != nil || string(f.Data) != want {
+			t.Errorf("%s leads to %q in the project, but got %+v %v", p, want, f, err)
+		}
+	}
+}
+
 func TestWorkspacesLoadTheCopy(t *testing.T) {
 	parent := t.TempDir()
 	d := filepath.Join(parent, "app")

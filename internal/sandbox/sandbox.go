@@ -137,9 +137,16 @@ func (b *Box) fill(files, extra []string) error {
 		wg.Go(func() {
 			for p := range jobs {
 				st, err := copyPath(filepath.Join(b.Root, p), filepath.Join(b.Dir, p), b.Root, b.Dir)
+				var link *File
+				if err == nil && st.mode&fs.ModeSymlink != 0 { // the one in the copy can be different
+					link, err = readFile(filepath.Join(b.Root, p))
+				}
 				mu.Lock()
 				if err == nil {
 					b.stamps[p] = st
+					if link != nil {
+						b.orig[p] = link
+					}
 				} else if !os.IsNotExist(err) && firstErr == nil {
 					firstErr = err
 				}
@@ -381,6 +388,25 @@ func (b *Box) findEditableInstalls(extra []string) {
 	}
 }
 
+// moveTarget returns what a link in the copy has to say to lead where the one at p,
+// in the project, leads with target: into the copy instead of the project, but to
+// the same place outside.
+func moveTarget(target, p, root, copyRoot string) string {
+	abs := target
+	if !filepath.IsAbs(target) {
+		abs = filepath.Join(filepath.Dir(p), target)
+	}
+	rel, ok := inside(root, abs)
+	ok = ok || rel == "."
+	switch {
+	case ok && filepath.IsAbs(target):
+		return filepath.Join(copyRoot, rel)
+	case !ok:
+		return abs
+	}
+	return target
+}
+
 // copyPath copies a regular file or a link with its mode and mtime.
 func copyPath(src, dst, root, copyRoot string) (stamp, error) {
 	fi, err := os.Lstat(src)
@@ -395,9 +421,7 @@ func copyPath(src, dst, root, copyRoot string) (stamp, error) {
 		if err != nil {
 			return stamp{}, err
 		}
-		if rel, ok := inside(root, target); ok && filepath.IsAbs(target) {
-			target = filepath.Join(copyRoot, rel)
-		}
+		target = moveTarget(target, src, root, copyRoot)
 		link := os.Symlink
 		if fi.Mode()&fs.ModeSymlink == 0 {
 			link = fsx.Link // a junction
@@ -544,7 +568,7 @@ func (b *Box) write(p string, f *File) error {
 	}
 	var err error
 	if f.Mode&fs.ModeSymlink != 0 {
-		err = os.Symlink(string(f.Data), full)
+		err = os.Symlink(moveTarget(string(f.Data), filepath.Join(b.Root, p), b.Root, b.Dir), full)
 	} else if err = os.WriteFile(full, f.Data, f.Mode.Perm()|0o200); err == nil {
 		err = os.Chmod(full, f.Mode.Perm()|0o200)
 	}
@@ -591,8 +615,12 @@ func (b *Box) asWritten(p string) bool {
 	if want == nil {
 		return true
 	}
+	data := want.Data
+	if want.Mode&fs.ModeSymlink != 0 {
+		data = []byte(moveTarget(string(data), filepath.Join(b.Root, p), b.Root, b.Dir))
+	}
 	have, err := readFile(filepath.Join(b.Dir, p))
-	return err == nil && have != nil && bytes.Equal(have.Data, want.Data)
+	return err == nil && have != nil && bytes.Equal(have.Data, data)
 }
 
 // DropOutput deletes build output from the copy and reports whether any existed.
