@@ -54,6 +54,65 @@ func TestInstalledPackagesAreCopied(t *testing.T) {
 	}
 }
 
+// If a command installs something, the next run has to start with what was there before.
+func TestOneRunCannotChangeThePackagesOfTheNext(t *testing.T) {
+	d, err := fsx.Real(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, d, ".gitignore", "node_modules\n.venv\nuploads\n", "packages/web/a", "a\n",
+		"node_modules/.package-lock.json", "l\n", "node_modules/.bin/tool", "t\n", "node_modules/pkg/i.js", "p\n", "node_modules/@org/lib/i.js", "o\n", "node_modules/.pnpm/foo@1/i.js", "f\n",
+		".venv/pyvenv.cfg", "", ".venv/bin/pip", "#!"+d+"/.venv/bin/python\n", ".venv/lib/x.py", "x\n", "uploads/big", "", "uploads/u", "u\n")
+	os.Truncate(filepath.Join(d, "uploads/big"), maxCopyBytes+1)
+	symlink(t, ".pnpm/foo@1", filepath.Join(d, "node_modules/foo"))
+	symlink(t, filepath.Join(d, "uploads/u"), filepath.Join(d, "uploads/in"))
+	before := everything(t, d)
+	b := box(t, d)
+	if err := b.Apply(nil); err != nil {
+		t.Fatal(err)
+	}
+	const all = "cat node_modules/.package-lock.json node_modules/.bin/tool node_modules/pkg/i.js node_modules/@org/lib/i.js node_modules/foo/i.js .venv/bin/pip .venv/lib/x.py uploads/u uploads/in"
+	want := "l\nt\np\no\nf\n#!" + b.Dir + "/.venv/bin/python\nx\nu\nu\n"
+	for i, change := range [][]string{
+		{"put node_modules/pkg/i.js 2", "put node_modules/pkg/new.js 2", "put node_modules/.package-lock.json 2"},
+		{"rm node_modules/@org node_modules/foo", "put node_modules/.pnpm/foo@1/i.js 2"},
+		{"rm node_modules .venv"},
+		{"put .venv/lib/new.py 2"},
+		{"put .venv/lib/x.py 2"}, // the same size
+		{"rm .venv/lib/x.py", "put .venv/bin/pip 2"},
+		{"rm uploads/in", "put uploads/in 2", "put uploads/u 2"},
+	} {
+		if r := run(t, b, append([]string{all}, change...)...); !r.Passed || r.Output != want {
+			t.Fatalf("before change %d: %+v", i, r)
+		}
+		if err := b.Apply(nil); err != nil {
+			t.Fatal(err)
+		}
+		if r := run(t, b, all, "gone node_modules/pkg/new.js", "gone .venv/lib/new.py"); !r.Passed || r.Output != want {
+			t.Fatalf("after change %d: %+v", i, r)
+		}
+	}
+
+	// This is not a change, and making everything again takes time.
+	run(t, b, "put node_modules/.package-lock.json l", "put node_modules/pkg/i.js p", "rm node_modules/.bin/tool", "put node_modules/.bin/tool t", "rm node_modules/pkg/i.js", "put node_modules/pkg/i.js p")
+	for _, p := range []string{"node_modules/.vite/deps/x.js", "node_modules/.cache/x", "node_modules/pkg/__pycache__/x.pyc"} {
+		gittest.Write(t, b.Dir, p, "made by a run\n")
+	}
+	if err := b.Apply(nil); err != nil {
+		t.Fatal(err)
+	}
+	if r := run(t, b, "cat node_modules/.vite/deps/x.js node_modules/.cache/x node_modules/pkg/__pycache__/x.pyc"); !r.Passed {
+		t.Errorf("the packages were copied again for no reason: %+v", r)
+	}
+	if got := b.Changed(); len(got) > 0 {
+		t.Errorf("nothing in the project has changed, but got %q", got)
+	}
+	if after := everything(t, d); after != before {
+		t.Errorf("before:\n%s\nafter:\n%s", before, after)
+	}
+}
+
 // Scripts such as pip name the Python of the environment they were installed in.
 func TestVirtualEnvironmentsUseTheirOwnPython(t *testing.T) {
 	d, err := fsx.Real(t.TempDir())

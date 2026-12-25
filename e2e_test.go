@@ -681,6 +681,10 @@ func TestStopsWhenInstalledPackagesChange(t *testing.T) {
 		if got := p.sh("cat node_modules/pkg/i.js"); got != "1\n" {
 			t.Fatalf("the project was changed: %q", got)
 		}
+		// "pkg" is satisfied with whatever is installed, so a run must not leave another version for the next.
+		q := newProject(t, `echo node_modules > .gitignore; echo 'pkg<2' > needs; git add .; git commit -qm 1; echo pkg > needs; mkdir -p node_modules/pkg; echo 2 > node_modules/pkg/i.js`)
+		r, log = q.wynot("grep -q '<2' needs && echo 1 > node_modules/pkg/i.js; grep -q 1 node_modules/pkg/i.js")
+		q.expect(r, log, hunt.Found, "needs:1")
 	}
 	const line = "[ -e .git ] || sh node_modules/pkg/patch.sh; ./check.sh"
 	r, log := p.wynot(line)

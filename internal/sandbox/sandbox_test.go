@@ -58,6 +58,8 @@ func do(w []string) error {
 				return err
 			}
 		}
+	case "link":
+		return fsx.Link(w[1], w[2])
 	case "gone":
 		if _, err := os.Lstat(w[1]); !os.IsNotExist(err) {
 			return fmt.Errorf("it is there (%v)", err)
@@ -240,6 +242,28 @@ func TestOldFilesStayOutOfWhatIsLinked(t *testing.T) {
 	}
 	if after := everything(t, d); after != before {
 		t.Fatalf("the project was\n%s\nand is\n%s", before, after)
+	}
+}
+
+// Putting the copy right again must not go through a link that the command has made.
+func TestLinksThatTheCommandMakes(t *testing.T) {
+	d, out := t.TempDir(), t.TempDir()
+	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, d, ".gitignore", "node_modules\ndist\n", "web/a", "1\n", "web/dist/o", "o\n", "web/node_modules/pkg/i.js", "p\n")
+	gittest.Write(t, out, "a", "other\n", "dist/o", "other\n", "node_modules/pkg/i.js", "other\n")
+	before := everything(t, out)
+	b := box(t, d)
+	if r := run(t, b, "rm web", "link "+out+" web", "cat web/a"); r.Output != "other\n" {
+		t.Fatalf("%+v", r)
+	}
+	if err := b.Apply(map[string]*File{"web/a": {Data: []byte("0\n"), Mode: 0o644}}); err == nil {
+		t.Error("a file was written through the link")
+	}
+	if _, err := b.DropOutput(); err == nil {
+		t.Error("a directory was deleted through the link")
+	}
+	if after := everything(t, out); after != before {
+		t.Fatalf("before:\n%s\nafter:\n%s", before, after)
 	}
 }
 
