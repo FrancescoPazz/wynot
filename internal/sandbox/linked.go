@@ -1,6 +1,8 @@
 package sandbox
 
 import (
+	"bytes"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -10,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/FrancescoPazz/wynot/internal/fsx"
+	"github.com/FrancescoPazz/wynot/internal/gitx"
 )
 
 // Copying installed packages and other large directories would take too long, so
@@ -24,15 +27,15 @@ type link struct{ from, to string }
 // more. With this many it is about four seconds, or ten on an old Mac.
 var maxCloneFiles = 30_000
 
-// addLinked brings in what fill has left for last.
-func (b *Box) addLinked() error {
+// addLinked brings in what addExtra has left for last, and reports whether any of it
+// could be cloned.
+func (b *Box) addLinked() (cloned bool, err error) {
 	b.before = b.linkedFiles()
 	b.fixed = map[string]bool{}
 	for _, l := range slices.Concat(b.linked, b.packages) {
 		p, _ := filepath.Rel(b.Dir, l.to)
 		b.fixed[strings.ToLower(filepath.ToSlash(p))] = true
 	}
-	cloned := false
 	clone := func(l link) bool {
 		ok := len(b.before) <= maxCloneFiles && fsx.Clone(l.from, l.to) == nil
 		cloned = cloned || ok
@@ -42,7 +45,7 @@ func (b *Box) addLinked() error {
 		if clone(l) {
 			b.moveScripts(l.to)
 		} else if err := fsx.Link(l.from, l.to); err != nil {
-			return err
+			return cloned, err
 		}
 	}
 	for _, l := range b.hidden {
@@ -55,7 +58,7 @@ func (b *Box) addLinked() error {
 			}
 		}
 		if err := fsx.Link(l.from, l.to); err != nil {
-			return err
+			return cloned, err
 		}
 	}
 	if cloned {
@@ -74,7 +77,75 @@ func (b *Box) addLinked() error {
 		delete(b.before, l.from)
 		return true
 	})
+	return cloned, nil
+}
+
+// repairClones puts back the clones that the command has changed, for example by
+// installing other packages: the next run would find those.
+func (b *Box) repairClones() error {
+	for p, was := range b.clones {
+		if now := b.listClones(p); b.sameClones(was, now) {
+			b.clones[p] = now
+			continue
+		}
+		again := &Box{Root: b.Root, Dir: b.Dir, stamps: map[string]stamp{}}
+		full, err := b.path(p)
+		if err == nil {
+			err = removeAll(full)
+		}
+		if err == nil {
+			err = again.addExtra(p)
+		}
+		if err == nil {
+			_, err = again.addLinked()
+		}
+		if err != nil {
+			return fmt.Errorf("copying %s again: %w", p, err)
+		}
+		b.clones[p] = b.listClones(p)
+	}
 	return nil
+}
+
+// listClones lists the files in the copy at p, an ignored path, except caches.
+func (b *Box) listClones(p string) map[string]stamp {
+	return list(func(name string) bool {
+		return cacheDirs.MatchString(name) || name[0] == '.' && gitx.IsOutputDir(name)
+	}, filepath.Join(b.Dir, p))
+}
+
+// sameClones compares the content of what was written since, because installing
+// what is already there writes some files again.
+func (b *Box) sameClones(was, now map[string]stamp) bool {
+	if len(was) != len(now) {
+		return false
+	}
+	for p, st := range now {
+		old, ok := was[p]
+		if !ok || st.size != old.size || st.mode != old.mode {
+			return false
+		}
+		if st.mtime.Equal(old.mtime) {
+			continue
+		}
+		if st.size > 1<<20 {
+			return false // cloning it again is faster than reading it
+		}
+		rel, _ := filepath.Rel(b.Dir, p)
+		real := filepath.Join(b.Root, rel)
+		have, err := readFile(p)
+		want, err2 := readFile(real)
+		if err != nil || err2 != nil || have == nil || want == nil {
+			return false
+		}
+		if st.mode&fs.ModeSymlink != 0 {
+			want.Data = []byte(moveTarget(string(want.Data), real, b.Root, b.Dir))
+		}
+		if !bytes.Equal(have.Data, want.Data) {
+			return false
+		}
+	}
+	return true
 }
 
 // Fixed returns what p, relative to the project, belongs to if that is too large to
@@ -174,6 +245,20 @@ func (b *Box) Changed() []string {
 // linkedFiles lists the files behind the links, and in stores, except caches. What cannot be
 // read is left out: the command, run by the same user, can hardly change it.
 func (b *Box) linkedFiles() map[string]stamp {
+	var paths []string
+	for _, l := range b.linked {
+		paths = append(paths, l.from)
+	}
+	for _, l := range b.hidden {
+		if slices.Contains(stores, filepath.Base(l.from)) {
+			paths = append(paths, l.from)
+		}
+	}
+	return list(cacheDirs.MatchString, paths...)
+}
+
+// list lists all files in some directories. A path can also be a single file.
+func list(skip func(name string) bool, paths ...string) map[string]stamp {
 	files := map[string]stamp{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -184,7 +269,7 @@ func (b *Box) linkedFiles() map[string]stamp {
 		for _, e := range entries {
 			p := filepath.Join(dir, e.Name())
 			switch {
-			case cacheDirs.MatchString(e.Name()):
+			case skip(e.Name()):
 			case !e.IsDir():
 				if fi, err := e.Info(); err == nil {
 					mu.Lock()
@@ -201,18 +286,13 @@ func (b *Box) linkedFiles() map[string]stamp {
 			}
 		}
 	}
-	for _, l := range b.linked {
-		if st, err := stampOf(l.from); err == nil && !st.mode.IsDir() {
+	for _, p := range paths {
+		if st, err := stampOf(p); err == nil && !st.mode.IsDir() {
 			mu.Lock()
-			files[l.from] = st
+			files[p] = st
 			mu.Unlock()
 		} else {
-			walk(l.from)
-		}
-	}
-	for _, l := range b.hidden {
-		if slices.Contains(stores, filepath.Base(l.from)) {
-			walk(l.from)
+			walk(p)
 		}
 	}
 	wg.Wait()

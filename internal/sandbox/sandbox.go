@@ -63,6 +63,8 @@ type Box struct {
 	packages []link           // links in node_modules to other packages
 	fixed    map[string]bool  // the paths of linked and packages in the project, in lower case
 	before   map[string]stamp // the files behind linked, when the copy was made
+
+	clones map[string]map[string]stamp // the files in every ignored path of the copy that has clones
 }
 
 type stamp struct {
@@ -111,13 +113,15 @@ func removeStale() {
 }
 
 // Close deletes the copy. Links into the project are removed, not followed.
-func (b *Box) Close() error {
-	remove := func() error { return os.RemoveAll(b.tmp) }
+func (b *Box) Close() error { return removeAll(b.tmp) }
+
+func removeAll(dir string) error {
+	remove := func() error { return os.RemoveAll(dir) }
 	if err := fsx.Retry(remove); err == nil {
 		return nil
 	}
 	// Some tools make directories read-only.
-	filepath.WalkDir(b.tmp, func(p string, d fs.DirEntry, err error) error {
+	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if d != nil && d.IsDir() {
 			os.Chmod(p, 0o700)
 		}
@@ -168,13 +172,25 @@ func (b *Box) fill(files, extra []string) error {
 	if firstErr != nil {
 		return fmt.Errorf("copying the project: %w", firstErr)
 	}
+	var large []string
 	for _, p := range extra {
+		n := len(b.linked) + len(b.hidden)
 		if err := b.addExtra(p); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("copying %s: %w", p, err)
 		}
+		if len(b.linked)+len(b.hidden) > n {
+			large = append(large, p)
+		}
 	}
-	if err := b.addLinked(); err != nil {
+	cloned, err := b.addLinked()
+	if err != nil {
 		return fmt.Errorf("copying the project: %w", err)
+	}
+	if cloned {
+		b.clones = map[string]map[string]stamp{}
+		for _, p := range large {
+			b.clones[p] = b.listClones(p)
+		}
 	}
 	b.findEditableInstalls(extra)
 	return nil
@@ -550,7 +566,9 @@ func (b *Box) paths(overlay map[string]*File) []string {
 	return ps
 }
 
-func (b *Box) write(p string, f *File) error {
+// path returns where p is in the copy, so that it can be written or deleted. That is
+// an error if a link on the way leads out of the copy, for example into the project.
+func (b *Box) path(p string) (string, error) {
 	full := filepath.Join(b.Dir, p)
 	dir := filepath.Dir(full)
 	for {
@@ -561,10 +579,18 @@ func (b *Box) write(p string, f *File) error {
 	}
 	real, err := fsx.Real(dir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if _, ok := inside(b.Dir, real); !ok && real != b.Dir {
-		return fmt.Errorf("%s is behind a link that leads out of the copy", p)
+		return "", fmt.Errorf("%s is behind a link that leads out of the copy", p)
+	}
+	return full, nil
+}
+
+func (b *Box) write(p string, f *File) error {
+	full, err := b.path(p)
+	if err != nil {
+		return err
 	}
 	if err := fsx.Retry(func() error { return os.Remove(full) }); err != nil && !os.IsNotExist(err) && f == nil {
 		return err
@@ -598,6 +624,9 @@ func (b *Box) write(p string, f *File) error {
 // that one run cannot influence the next. New files are left alone: they are
 // usually build output that makes the following runs faster.
 func (b *Box) repair() error {
+	if err := b.repairClones(); err != nil {
+		return err
+	}
 	for p, want := range b.stamps {
 		if have, err := stampOf(filepath.Join(b.Dir, p)); err == nil && have == want && b.asWritten(p) {
 			continue
@@ -640,7 +669,11 @@ func (b *Box) asWritten(p string) bool {
 // DropOutput deletes build output from the copy and reports whether any existed.
 func (b *Box) DropOutput() (bool, error) {
 	for _, p := range b.Copied {
-		if err := fsx.Retry(func() error { return os.RemoveAll(filepath.Join(b.Dir, p)) }); err != nil {
+		full, err := b.path(p)
+		if err == nil {
+			err = fsx.Retry(func() error { return os.RemoveAll(full) })
+		}
+		if err != nil {
 			return false, err
 		}
 	}
