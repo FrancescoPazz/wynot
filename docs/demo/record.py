@@ -59,7 +59,7 @@ def film():
     start, out[:] = time.time(), [(0, b) for _, b in out]
     drain(0.5)
     type_("wynot npm test")
-    drain(60, until=b"were not touched")
+    drain(60, until=b"in a copy of your project")
     drain(0.3)
     out.append((time.time() - start + 5.5, b""))
     os.write(fd, b"\x04")

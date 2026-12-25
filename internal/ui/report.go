@@ -61,7 +61,7 @@ func (p *Printer) Report(r *hunt.Result, command string, canUndo bool) {
 		p.Line("If you know one that works, name it: %s", p.Cyan("wynot --good <commit> "+command))
 	}
 	p.Gap()
-	p.Line("%s", p.Dim(fmt.Sprintf("%s in %s. Your files were not touched.", Plural(r.Runs, "run"), seconds(time.Duration(r.Seconds*float64(time.Second))))))
+	p.Line("%s", p.Dim(fmt.Sprintf("%s in %s, in a copy of your project.", Plural(r.Runs, "run"), seconds(time.Duration(r.Seconds*float64(time.Second))))))
 }
 
 func (p *Printer) found(r *hunt.Result, cmd string, canUndo bool) {
