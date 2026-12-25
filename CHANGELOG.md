@@ -2,11 +2,11 @@
 
 What changes for people who use `wynot`. Version numbers follow [semantic versioning](https://semver.org): before 1.0, a new second number may change how things work.
 
-## Unreleased
+## [0.4.0](https://github.com/FrancescoPazz/wynot/releases/tag/v0.4.0) - 2026-12-26
 
 - **Fixed:** `wynot` could overwrite your files with older versions of them, in installed packages and in ignored directories larger than 64 MB. This happened if a version that it tried had those files in it, because Git did not ignore them then: for example an `uploads` directory that you added to `.gitignore` after the command last worked, or a `vendor` directory that used to be in Git. It now leaves these directories as they are, and says so if it cannot find the change ([#34](https://github.com/FrancescoPazz/wynot/issues/34)).
 - **Changed:** on macOS, the throwaway copy has its own installed packages, virtual environments and other large ignored directories, instead of links to the real ones. A command that writes into them, such as `pip install`, no longer changes your project, and `wynot` goes on. Every run starts with the packages that your project has now. This takes no space on the disk, but up to a few seconds, and again each time the command changes them. With more than 30,000 files, or on a disk that cannot do it, they are still links ([#14](https://github.com/FrancescoPazz/wynot/issues/14)).
-- **Fixed:** `wynot` did not notice when a command changed packages that Bun or Deno had installed, or the client that `prisma generate` writes. They are in hidden directories of `node_modules` ([#14](https://github.com/FrancescoPazz/wynot/issues/14)).
+- **Fixed:** `wynot` did not notice when a command changed packages that Bun or Deno had installed, or the client that `prisma generate` writes. They are in hidden directories of `node_modules`. So on Linux and Windows it now stops if the command contains `prisma generate`, unless you add `--allow-changes` ([#14](https://github.com/FrancescoPazz/wynot/issues/14)).
 - **Fixed:** a relative link to something outside the project, such as `conf -> ../shared/conf`, led nowhere in the throwaway copy. A command that needs it failed there for no good reason ([#31](https://github.com/FrancescoPazz/wynot/issues/31)).
 
 ## [0.3.0](https://github.com/FrancescoPazz/wynot/releases/tag/v0.3.0) - 2026-12-25
