@@ -4,6 +4,7 @@ What changes for people who use `wynot`. Version numbers follow [semantic versio
 
 ## Unreleased
 
+- **Fixed:** `wynot` could miss a change made in the same second as the last commit, and then name an older one or none at all ([#18](https://github.com/FrancescoPazz/wynot/issues/18)).
 - **Fixed:** `wynot` could call a command flaky when the command itself changed a file of the project within a few milliseconds ([#7](https://github.com/FrancescoPazz/wynot/issues/7)).
 
 ## [0.1.1](https://github.com/FrancescoPazz/wynot/releases/tag/v0.1.1) - 2026-12-24
