@@ -9,6 +9,7 @@ What changes for people who use `wynot`. Version numbers follow [semantic versio
 - **Fixed:** `wynot` could miss a change made in the same second as the last commit, and then name an older one or none at all ([#18](https://github.com/FrancescoPazz/wynot/issues/18)).
 - **Fixed:** a socket or a pipe in an ignored directory, such as `tmp/server.sock`, made `wynot` leave the files after it out of its copy. A command that needs them could then fail there for no good reason ([#22](https://github.com/FrancescoPazz/wynot/pull/22)).
 - **Fixed:** `wynot` could call a command flaky when the command itself changed a file of the project within a few milliseconds ([#7](https://github.com/FrancescoPazz/wynot/issues/7)).
+- **Fixed:** in a file with both kinds of line endings, `wynot` could name lines that had not changed, and `wynot undo` changed their endings. This happens when Git converts line endings (`core.autocrlf` or `eol=crlf`) and something adds a line with the other kind ([#21](https://github.com/FrancescoPazz/wynot/pull/21)).
 
 ## [0.1.1](https://github.com/FrancescoPazz/wynot/releases/tag/v0.1.1) - 2026-12-24
 

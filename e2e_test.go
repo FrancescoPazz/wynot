@@ -480,6 +480,29 @@ func TestSubdirectoryAndCRLF(t *testing.T) {
 	p.sh(binary + ` undo; test "$(cat pkg/f | od -c | grep -c '\\r')" -ge 1; test "$(tr -cd '\r' < pkg/f | wc -c)" -eq 4`)
 }
 
+// A file can have both kinds of line endings, for example after "echo x >> f"
+// on Windows. The lines that stayed the same are not part of the change.
+func TestMixedLineEndings(t *testing.T) {
+	t.Parallel()
+	for now, want := range map[string]string{
+		`a\nb\nc\nBUG\r\n`:        `a\nb\nc\n`,
+		`a\nBUG\r\nc\nd\n`:        `a\nb\nc\nd\n`,
+		`a\r\nBUG\r\nc\nd\r\n`:    `a\r\nb\r\nc\nd\r\n`,
+		`x\r\na\nBUG\nb\r\nc\r\n`: `x\r\na\nb\r\nc\r\n`,
+	} {
+		t.Run(now, func(t *testing.T) {
+			t.Parallel()
+			p := newProject(t, `git config core.autocrlf true; printf '`+want+`' > f; git add . 2>/dev/null; git commit -qm 1; printf '`+now+`' > f`)
+			r, log := p.wynot("! grep -q BUG f")
+			p.expect(r, log, hunt.Found, fmt.Sprintf("f:%d", strings.Count(now[:strings.Index(now, "BUG")], `\n`)+1))
+			if c := r.Culprits[0]; len(c.Added) != 1 || len(c.Removed) > 1 {
+				t.Errorf("%q instead of %q", c.Added, c.Removed)
+			}
+			p.sh(binary + ` undo; printf '` + want + `' | cmp - f`)
+		})
+	}
+}
+
 func TestWithoutGit(t *testing.T) {
 	p := newProject(t, checker+`echo 1 > a.txt; echo all: > Makefile`)
 	p.sh(`mv .git ../gone`)
