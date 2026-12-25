@@ -29,11 +29,14 @@ const windows = runtime.GOOS == "windows"
 
 var binary string
 
-func TestMain(m *testing.M) {
+func TestMain(m *testing.M) { os.Exit(testMain(m)) }
+
+func testMain(m *testing.M) int {
 	dir, err := os.MkdirTemp("", "bin-")
 	if err != nil {
 		panic(err)
 	}
+	defer os.RemoveAll(dir)
 	binary = filepath.ToSlash(filepath.Join(dir, "wynot"))
 	if windows {
 		binary += ".exe"
@@ -44,14 +47,22 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 		os.Setenv("PATH", filepath.Join(strings.TrimSpace(string(git)), "../../../usr/bin")+";"+os.Getenv("PATH"))
+		// All shells of Git share the /tmp of the first one. Without this shell, that
+		// is the temporary directory of some test, and the others complain once it is gone.
+		first := exec.Command("sh", "-c", "echo; read x")
+		in, _ := first.StdinPipe()
+		out, _ := first.StdoutPipe()
+		if err := first.Start(); err != nil {
+			panic(err)
+		}
+		out.Read(make([]byte, 1)) // it is running
+		defer in.Close()
 	}
 	if out, err := exec.Command("go", "build", "-ldflags", "-X main.unsupported=", "-o", binary, ".").CombinedOutput(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s", out)
-		os.Exit(1)
+		return 1
 	}
-	code := m.Run()
-	os.RemoveAll(dir)
-	os.Exit(code)
+	return m.Run()
 }
 
 type project struct {
