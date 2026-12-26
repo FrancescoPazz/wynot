@@ -203,7 +203,7 @@ func TestLinksWhatCannotBeCopied(t *testing.T) {
 	if !linked(box(t, d)) {
 		t.Error("this is too much data to copy")
 	}
-	maxCloneBytes, maxCloneTime = 4, 0
+	maxCloneBytes, maxCloneTime = 4, -1 // not 0: a clock can stand still for a moment
 	if !linked(box(t, d)) {
 		t.Error("this takes too long")
 	}
