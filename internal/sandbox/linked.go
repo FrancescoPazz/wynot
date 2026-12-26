@@ -4,32 +4,77 @@ import (
 	"bytes"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/FrancescoPazz/wynot/internal/fsx"
 	"github.com/FrancescoPazz/wynot/internal/gitx"
 )
 
-// Copying installed packages and other large directories would take too long, so
-// the copy has links to the real ones, except where the disk can clone them. A
-// command that writes through a link, or that knows the path of the project,
+// The copy has its own installed packages and other large directories, because a
+// command can change them. If that would take too long, it has links to the real ones.
+// A command that writes through such a link, or that knows the path of the project,
 // changes the project itself. That cannot be prevented here, but it can be noticed.
 
 // link says what a path of the copy stands for.
-type link struct{ from, to string }
+type link struct {
+	from, to string
+	of       string // the path that Git ignores
+}
 
-// Cloning takes no space, but some time for every file, and deleting them takes
-// more. With this many it is about four seconds, or ten on an old Mac.
-var maxCloneFiles = 30_000
+// On a disk that can clone files, 30,000 take about four seconds, mostly to delete them
+// again. Elsewhere, copying them takes about as long on Linux, and ten on Windows.
+var (
+	maxCloneFiles = 30_000
+	maxCloneTime  = 30 * time.Second // on a slow disk
+	maxCloneBytes = int64(1 << 30)   // if the disk cannot clone them
+)
 
-// addLinked brings in what addExtra has left for last, and reports whether any of it
-// could be cloned.
-func (b *Box) addLinked() (cloned bool, err error) {
+// affordable says which of the ignored paths can be cloned, and which even copied. The
+// smallest come first, so that a lot of data does not leave the packages without a copy.
+func (b *Box) affordable() (clone, copy map[string]bool) {
+	of := map[string]string{}
+	var paths []string
+	for _, l := range slices.Concat(b.linked, b.hidden) {
+		of[l.from] = l.of
+		paths = append(paths, l.from)
+	}
+	files, bytes := map[string]int{}, map[string]int64{}
+	for p, st := range list(func(string) bool { return false }, paths...) {
+		for d := p; ; d = filepath.Dir(d) {
+			if top, ok := of[d]; ok {
+				files[top]++
+				bytes[top] += st.size
+				break
+			}
+		}
+	}
+	tops := slices.Sorted(maps.Values(of))
+	slices.SortStableFunc(tops, func(p, q string) int { return files[p] - files[q] })
+	clone, copy = map[string]bool{}, map[string]bool{}
+	var allFiles int
+	var allBytes int64
+	for _, p := range slices.Compact(tops) {
+		if allFiles += files[p]; allFiles > maxCloneFiles {
+			break
+		}
+		clone[p] = true
+		if allBytes+bytes[p] <= maxCloneBytes {
+			allBytes += bytes[p]
+			copy[p] = true
+		}
+	}
+	return clone, copy
+}
+
+// addLinked brings in what addExtra has left for last, and returns the ignored paths of
+// which the copy now has its own.
+func (b *Box) addLinked() (own map[string]bool, err error) {
 	b.before = b.linkedFiles()
 	b.fixed = map[string]bool{}
 	for _, p := range b.files {
@@ -39,20 +84,28 @@ func (b *Box) addLinked() (cloned bool, err error) {
 		p, _ := filepath.Rel(b.Dir, l.to)
 		b.fixed[strings.ToLower(filepath.ToSlash(p))] = true
 	}
-	clone := func(l link) bool {
-		ok := len(b.before) <= maxCloneFiles && fsx.Clone(l.from, l.to) == nil
-		cloned = cloned || ok
-		return ok
-	}
-	for _, l := range b.linked {
-		if clone(l) {
-			b.moveScripts(l.to)
-		} else if err := fsx.Link(l.from, l.to); err != nil {
-			return cloned, err
+	own = map[string]bool{}
+	done := map[string]bool{}
+	clone, copy := b.affordable()
+	var rest []link
+	for _, l := range slices.Concat(b.linked, b.hidden) {
+		if clone[l.of] && fsx.Clone(l.from, l.to) == nil {
+			done[l.to], own[l.of] = true, true
+		} else if copy[l.of] {
+			rest = append(rest, l)
 		}
 	}
-	for _, l := range b.hidden {
-		clone(l)
+	for i, ok := range b.copyTrees(rest) {
+		if ok {
+			done[rest[i].to], own[rest[i].of] = true, true
+		}
+	}
+	for _, l := range b.linked {
+		if done[l.to] {
+			b.moveScripts(l.to)
+		} else if err := fsx.Link(l.from, l.to); err != nil {
+			return own, err
+		}
 	}
 	for _, l := range b.packages {
 		if rel, ok := inside(b.Root, l.from); ok {
@@ -61,10 +114,10 @@ func (b *Box) addLinked() (cloned bool, err error) {
 			}
 		}
 		if err := fsx.Link(l.from, l.to); err != nil {
-			return cloned, err
+			return own, err
 		}
 	}
-	if cloned {
+	if len(own) > 0 {
 		for p, st := range b.before {
 			if st.mode&fs.ModeSymlink != 0 {
 				b.moveLink(p)
@@ -80,7 +133,7 @@ func (b *Box) addLinked() (cloned bool, err error) {
 		delete(b.before, l.from)
 		return true
 	})
-	return cloned, nil
+	return own, nil
 }
 
 // repairClones puts back the clones that the command has changed, for example by
@@ -94,7 +147,7 @@ func (b *Box) repairClones() error {
 			b.clones[p] = now
 			continue
 		}
-		again := &Box{Root: b.Root, Dir: b.Dir, stamps: map[string]stamp{}}
+		again := &Box{Root: b.Root, Dir: b.Dir, ctx: b.ctx, stamps: map[string]stamp{}}
 		full, err := b.path(p)
 		if err == nil {
 			err = removeAll(full)
@@ -186,7 +239,9 @@ func (b *Box) moveScripts(venv string) {
 	}
 	bin, ok := b.own(filepath.Join(venv, "bin"))
 	if !ok {
-		return
+		if bin, ok = b.own(filepath.Join(venv, "Scripts")); !ok { // on Windows
+			return
+		}
 	}
 	move := mover(b.Root, b.Dir)
 	entries, _ := os.ReadDir(bin)
@@ -197,10 +252,20 @@ func (b *Box) moveScripts(venv string) {
 		}
 		p := filepath.Join(bin, e.Name())
 		data, err := os.ReadFile(p)
-		if err != nil || strings.Contains(string(data), "\x00") {
+		if err != nil {
 			continue
 		}
-		if moved := move(string(data)); moved != string(data) {
+		start, end := 0, len(data)
+		if bytes.Contains(data, []byte{0}) {
+			// On Windows, pip.exe is a program, then a line with the Python to use, then a zip file.
+			if end = bytes.Index(data, []byte("\nPK\x03\x04")); end < 0 {
+				continue
+			}
+			if start = bytes.LastIndex(data[:end], []byte("#!")); start < 0 {
+				continue
+			}
+		}
+		if moved := string(data[:start]) + move(string(data[start:end])) + string(data[end:]); moved != string(data) {
 			os.WriteFile(p, []byte(moved), fi.Mode().Perm())
 		}
 	}
@@ -262,46 +327,4 @@ func (b *Box) linkedFiles() map[string]stamp {
 		}
 	}
 	return list(cacheDirs.MatchString, paths...)
-}
-
-// list lists all files in some directories. A path can also be a single file.
-func list(skip func(name string) bool, paths ...string) map[string]stamp {
-	files := map[string]stamp{}
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	others := make(chan struct{}, 8)
-	var walk func(string)
-	walk = func(dir string) {
-		entries, _ := os.ReadDir(dir)
-		for _, e := range entries {
-			p := filepath.Join(dir, e.Name())
-			switch {
-			case skip(e.Name()):
-			case !e.IsDir():
-				if fi, err := e.Info(); err == nil {
-					mu.Lock()
-					files[p] = stamp{fi.Size(), fi.ModTime(), fi.Mode()}
-					mu.Unlock()
-				}
-			default:
-				select {
-				case others <- struct{}{}:
-					wg.Go(func() { walk(p); <-others })
-				default:
-					walk(p)
-				}
-			}
-		}
-	}
-	for _, p := range paths {
-		if st, err := stampOf(p); err == nil && !st.mode.IsDir() {
-			mu.Lock()
-			files[p] = st
-			mu.Unlock()
-		} else {
-			walk(p)
-		}
-	}
-	wg.Wait()
-	return files
 }

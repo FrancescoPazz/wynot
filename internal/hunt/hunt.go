@@ -34,6 +34,8 @@ type Reporter interface {
 	// Undoing announces a run in which some changes are taken back. suspects
 	// and undone are indexes below total.
 	Undoing(total int, suspects, undone []int, what string) func(o ddmin.Outcome, took time.Duration)
+	// Busy announces something that can take a while, but is not worth a line.
+	Busy(what string) (done func())
 	// Say explains a change of direction.
 	Say(text string)
 }
@@ -149,7 +151,9 @@ func (e changedError) Error() string { return "the project changed: " + strings.
 // be carried out; anything learned about the failure itself is in the Result.
 func Hunt(ctx context.Context, r *gitx.Repo, o Options, rep Reporter) (*Result, error) {
 	h := &hunter{Options: o, timeout: o.Timeout, repo: r, rep: rep, started: time.Now(), trees: map[string]map[string]*sandbox.File{}, outputs: map[string]string{}, outcomes: map[string]ddmin.Outcome{}}
-	box, err := sandbox.New(r)
+	done := rep.Busy("copying your project")
+	box, err := sandbox.New(ctx, r)
+	done()
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +161,10 @@ func Hunt(ctx context.Context, r *gitx.Repo, o Options, rep Reporter) (*Result, 
 	if h.timeout == 0 {
 		h.timeout = firstTimeout
 	}
-	defer box.Close()
+	defer func() {
+		defer rep.Busy("deleting the copy")()
+		box.Close()
+	}()
 
 	res, err := h.hunt(ctx)
 	if err == nil && res.Status == Found {

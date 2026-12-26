@@ -57,9 +57,9 @@ func (p *Printer) Report(r *hunt.Result, command string, canUndo bool) {
 		if n := len(r.Changed) - 8; n > 0 {
 			p.Line("  %s", p.Dim("and "+Plural(n, "other file")))
 		}
-		p.Line("Installed packages and large ignored directories are often too big to copy, so the")
-		p.Line("copy has links to the real ones. I cannot put these files back. If they are packages,")
-		p.Line("install them again, and leave the step that changes them out of the command.")
+		p.Line("Either they are too large to copy, and the throwaway copy has links to the real ones,")
+		p.Line("or the command has the full path of your project in it. I cannot put them back. If they")
+		p.Line("are packages, install them again, and leave the step that changes them out of the command.")
 		p.Line("If another program changed them, or you do not mind, add %s.", p.Cyan("--allow-changes"))
 	case hunt.NoBaseline:
 		p.Line("%s", p.Bold("I could not find a version that works."))

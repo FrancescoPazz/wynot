@@ -2,6 +2,11 @@
 
 What changes for people who use `wynot`. Version numbers follow [semantic versioning](https://semver.org): before 1.0, a new second number may change how things work.
 
+## Unreleased
+
+- **Changed:** on Linux and Windows, too, the throwaway copy now has its own installed packages, virtual environments and other large ignored directories, instead of links to the real ones. A command that writes into them, such as `pip install` or `prisma generate`, no longer changes your project, and `wynot` goes on. Before, it stopped, and could leave an older version of a package in your virtual environment. Every run starts with the packages that your project has now. Copying takes time: in a project with 25,000 installed files, about 3 seconds more on Linux and 10 on Windows, each time that a command has failed ([#14](https://github.com/FrancescoPazz/wynot/issues/14)).
+- **Changed:** if there are more than 30,000 of these files, the smaller directories are still copied, on macOS too. Only the rest is linked. Where the disk has to copy the data, the same goes for more than 1 GB, and if copying takes longer than 30 seconds.
+
 ## [0.4.1](https://github.com/FrancescoPazz/wynot/releases/tag/v0.4.1) - 2026-12-26
 
 - **Fixed:** `wynot` stopped with an error if a file had become a directory since the command last worked, or the other way round, or if a directory had become a symbolic link. It now goes on and names the change. If taking it back would mean replacing one with the other, it does not offer `wynot undo` ([#38](https://github.com/FrancescoPazz/wynot/issues/38)).

@@ -76,6 +76,46 @@ func TestLink(t *testing.T) {
 	}
 }
 
+func TestCopy(t *testing.T) {
+	d := t.TempDir()
+	deep := strings.Repeat("a directory with quite a long name/", 8) + "f" // Windows programs often stop at 260 characters
+	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for _, name := range []string{"f", deep} {
+		from, to := filepath.Join(d, "from", name), filepath.Join(d, "to", name)
+		gittest.Write(t, d, "from/"+name, "x", "to/"+name, "longer, and in the way")
+		other, err := os.OpenFile(from, os.O_RDWR, 0) // such as a database that is in use
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer other.Close()
+		os.Chtimes(from, at, at)
+		os.Chmod(from, 0o444)
+		fi, err := os.Lstat(from)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := Copy(from, to, fi); err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Lstat(to); err != nil || !fi.ModTime().Equal(at) {
+			t.Errorf("%v %v", fi, err)
+		}
+		if b, err := os.ReadFile(to); string(b) != "x" {
+			t.Errorf("got %q %v", b, err)
+		}
+		if err := os.WriteFile(to, []byte("changed"), 0o644); err != nil {
+			t.Errorf("the copy can be written to, even if the original cannot: %v", err)
+		}
+		if b, err := os.ReadFile(from); string(b) != "x" {
+			t.Errorf("the original is %q %v", b, err)
+		}
+		os.Chmod(from, 0o644)
+		if err := Copy(filepath.Join(d, "none"), to, fi); !os.IsNotExist(err) {
+			t.Errorf("nothing to copy: %v", err)
+		}
+	}
+}
+
 func TestReal(t *testing.T) {
 	d, err := Real(t.TempDir())
 	if err != nil {

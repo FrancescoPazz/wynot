@@ -4,7 +4,6 @@ package fsx
 
 import (
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,6 +15,7 @@ import (
 )
 
 var (
+	copyFile          = syscall.NewLazyDLL("kernel32.dll").NewProc("CopyFileW")
 	getFinalPathName  = syscall.NewLazyDLL("kernel32.dll").NewProc("GetFinalPathNameByHandleW")
 	parseSecurityDesc = syscall.NewLazyDLL("advapi32.dll").NewProc("ConvertStringSecurityDescriptorToSecurityDescriptorW")
 )
@@ -24,7 +24,7 @@ var (
 // need a privilege on Windows, so directories get a junction and files a copy.
 func Link(from, to string) error {
 	if fi, err := os.Stat(from); err == nil && !fi.IsDir() {
-		return copyFile(from, to, fi.ModTime())
+		return Copy(from, to, fi)
 	}
 	if strings.HasPrefix(from, `\\`) {
 		return os.Symlink(from, to) // junctions cannot point to another computer
@@ -39,24 +39,24 @@ func Link(from, to string) error {
 	return nil
 }
 
-func copyFile(from, to string, mtime time.Time) error {
-	in, err := os.Open(from)
+// Copy copies a regular file with its time. The copy can be written to. Windows does this
+// three times as fast as opening both files, and some disks can share the data.
+func Copy(from, to string, fi fs.FileInfo) error {
+	src, err := syscall.UTF16PtrFromString(from)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
-	out, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
+	dst, err := syscall.UTF16PtrFromString(to)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return err
+	if ok, _, err := copyFile.Call(uintptr(unsafe.Pointer(src)), uintptr(unsafe.Pointer(dst)), 0); ok == 0 {
+		return &os.LinkError{Op: "copy", Old: from, New: to, Err: err}
 	}
-	if err := out.Close(); err != nil {
-		return err
+	if fi.Mode()&0o200 == 0 {
+		return os.Chmod(to, 0o666)
 	}
-	return os.Chtimes(to, mtime, mtime)
+	return nil
 }
 
 // makeJunction turns the empty directory dir into a junction.

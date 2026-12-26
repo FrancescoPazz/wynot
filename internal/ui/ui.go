@@ -131,6 +131,13 @@ func (p *Progress) Trying(what string) func(bool, time.Duration) {
 	}
 }
 
+// Busy implements hunt.Reporter.
+func (p *Progress) Busy(what string) func() {
+	p.Flush()
+	p.begin(p.Dim(what))
+	return p.Stop
+}
+
 // Say implements hunt.Reporter.
 func (p *Progress) Say(text string) {
 	p.Flush()
