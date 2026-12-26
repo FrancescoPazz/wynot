@@ -410,6 +410,73 @@ func TestApplyChangesKinds(t *testing.T) {
 	}
 }
 
+// Where Conf and conf are the same name, a version has to get the one that it had.
+func TestApplySpellsNames(t *testing.T) {
+	d := t.TempDir()
+	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, d, ".gitignore", "local\n", "Conf/sub/x", "x\n", "Conf/sub/local", "mine\n", "Conf/y", "y\n", "README", "new\n", "Only/local", "mine\n")
+	gittest.Commit(t, d)
+	b := box(t, d)
+	names := func() string {
+		var out []string
+		filepath.WalkDir(b.Dir, func(p string, d fs.DirEntry, err error) error {
+			if data, err := os.ReadFile(p); err == nil {
+				rel, _ := filepath.Rel(b.Dir, p)
+				out = append(out, filepath.ToSlash(rel)+"="+strings.TrimSpace(string(data)))
+			}
+			return nil
+		})
+		return strings.Join(out, " ")
+	}
+	if !b.anyCase {
+		if b.Clash("README", "Readme") || !b.Clash("Conf", "Conf/x") || b.Clash("Conf", "conf2/x") {
+			t.Error("here these are different files")
+		}
+		return
+	}
+	if !b.Clash("README", "Readme") || !b.Clash("conf", "Conf/x") || b.Clash("conf", "conf2/x") {
+		t.Error("here these are the same file")
+	}
+	start := names()
+	f := func(s string) *File { return &File{Data: []byte(s + "\n"), Mode: 0o644} }
+	for i, step := range []struct {
+		overlay map[string]*File
+		has     []string
+	}{
+		{map[string]*File{"Readme": f("old"), "README": nil}, []string{"Readme=old"}},
+		{map[string]*File{"conf/Sub/x": f("x"), "Conf/sub/x": nil, "conf/y": f("y"), "Conf/y": nil}, []string{"conf/Sub/x=x", "conf/Sub/local=mine", "conf/y=y"}},
+		{nil, nil},
+		{map[string]*File{"conf": f("file"), "Conf/sub/x": nil, "Conf/y": nil, "only": f("file")}, []string{"conf=file", "only=file"}},
+		{map[string]*File{"conf": f("file"), "Conf/sub/x": nil, "Conf/y": nil}, []string{"conf=file", "Only/local=mine"}},
+		{nil, nil},
+	} {
+		for p := range step.overlay {
+			if now, err := b.Read(p); err != nil || (now == nil) != (step.overlay[p] != nil) {
+				t.Errorf("step %d: %s is %+v in the project, %v", i, p, now, err)
+			}
+		}
+		for range 2 { // the second time, only what the command changed is put back
+			if err := b.Apply(step.overlay); err != nil {
+				t.Fatalf("step %d: %v", i, err)
+			}
+			got := names()
+			for _, p := range step.has {
+				if !strings.Contains(" "+got+" ", " "+p+" ") {
+					t.Errorf("step %d: no %s in %s", i, p, got)
+				}
+			}
+			if step.overlay == nil && got != start {
+				t.Errorf("step %d: got %s, want %s", i, got, start)
+			}
+			for _, p := range []string{"Conf/sub/local", "conf/Sub/local"} {
+				if _, err := os.Stat(filepath.Join(b.Dir, p)); err == nil {
+					gittest.Write(t, b.Dir, p, "dirty\n")
+				}
+			}
+		}
+	}
+}
+
 // A link to a directory hides nothing: what is behind it does not belong to the project.
 func TestReadStopsAtLinks(t *testing.T) {
 	d, out := t.TempDir(), t.TempDir()

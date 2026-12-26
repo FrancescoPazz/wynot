@@ -431,11 +431,6 @@ func undoOf(root string, res *hunt.Result) *store.Undo {
 	}
 	u := &store.Undo{Root: root}
 	for p, to := range res.Undo {
-		for q := range res.Undo {
-			if strings.HasPrefix(q, p+"/") {
-				return nil // a file and a directory: better done by hand
-			}
-		}
 		if gitx.LooksSecret(p) {
 			return nil // it would have to be stored
 		}

@@ -69,15 +69,23 @@ func (h *hunter) newNarrowing(good, bad version, files bool, env []state.Change)
 	if err != nil {
 		return nil, err
 	}
-	changed := map[string]bool{}
+	changed := map[string][]string{}
 	for _, c := range changes {
-		changed[c.Path], changed[c.OldPath] = true, true
+		for _, p := range []string{c.Path, c.OldPath} {
+			if k := h.box.Key(p); !slices.Contains(changed[k], p) {
+				changed[k] = append(changed[k], p)
+			}
+		}
 	}
 	s.inWay = map[string][]string{}
-	for p := range changed {
-		for d := path.Dir(p); d != "."; d = path.Dir(d) {
-			if changed[d] { // a file or a link in one version, a directory in the other
-				s.inWay[p], s.inWay[d] = append(s.inWay[p], d), append(s.inWay[d], p)
+	for k, ps := range changed {
+		for d := k; d != "."; d = path.Dir(d) {
+			for _, q := range changed[d] { // a file or a link in one version, a directory in the other
+				for _, p := range ps {
+					if p != q {
+						s.inWay[p], s.inWay[q] = append(s.inWay[p], q), append(s.inWay[q], p)
+					}
+				}
 			}
 		}
 	}
@@ -423,7 +431,7 @@ func (s *narrowing) culprits() []Culprit {
 				c.Detail = "was renamed from " + u.paths[1]
 			case old == nil:
 				c.Detail = "is new"
-			case bad == nil && slices.ContainsFunc(s.inWay[u.paths[0]], func(p string) bool { return strings.HasPrefix(p, u.paths[0]+"/") }):
+			case bad == nil && slices.ContainsFunc(s.inWay[u.paths[0]], func(p string) bool { return len(p) > len(u.paths[0]) }):
 				c.Detail = "is a directory now"
 			case bad == nil:
 				c.Detail = "was deleted"
@@ -537,7 +545,7 @@ func (s *narrowing) translate() (map[string]*sandbox.File, bool) {
 	}
 	for p := range s.badFS {
 		for q, f := range out {
-			if f != nil && (strings.HasPrefix(p, q+"/") || strings.HasPrefix(q, p+"/")) {
+			if f != nil && p != q && s.box.Clash(p, q) {
 				if now, _ := s.box.Read(p); now != nil {
 					return nil, false // something else is there now
 				}
