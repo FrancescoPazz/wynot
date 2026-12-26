@@ -294,11 +294,20 @@ func TestLaunchersUseThePythonOfTheCopy(t *testing.T) {
 	launcher := func(root string) string {
 		return "MZ\x00stub #!not this\x00" + `#!"` + root + `\.venv\Scripts\python.exe" -E` + "\r\nPK\x03\x04 " + d + `\.venv` + "\x00"
 	}
+	// The programs of uv have the path in the middle, or, if uv is older, at the end. It must stay
+	// as long as it is, and one that is not absolute starts where the program is.
+	bin := d + `\.venv\Scripts`
+	next := "." + strings.Repeat(`\`, len(bin))
+	ofUv := func(python string) string {
+		return "MZ\x00" + python + "PK\x03\x04#!" + bin + `\python.exe` + "\n\x00" + python + "g\x00\x00\x00UVSC"
+	}
 	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, d, ".venv/Scripts/uv1.exe", ofUv(bin+`\python.exe`), ".venv/Scripts/uv2.exe", ofUv(strings.ToLower(bin)+`\pythonw.exe`), ".venv/Scripts/uv3.exe", ofUv(`C:\Python\python.exe`))
 	gittest.Write(t, d, ".gitignore", ".venv\n", "a", "1\n", ".venv/pyvenv.cfg", "", ".venv/Scripts/pip.exe", launcher(d), ".venv/Scripts/python.exe", "MZ\x00 #! "+d+" \x00", ".venv/Scripts/activate.bat", "set VIRTUAL_ENV="+d+`\.venv`)
 	before := everything(t, d)
 	b := box(t, d)
-	for p, want := range map[string]string{"pip.exe": launcher(b.Dir), "python.exe": "MZ\x00 #! " + d + " \x00", "activate.bat": "set VIRTUAL_ENV=" + b.Dir + `\.venv`} {
+	for p, want := range map[string]string{"pip.exe": launcher(b.Dir), "python.exe": "MZ\x00 #! " + d + " \x00", "activate.bat": "set VIRTUAL_ENV=" + b.Dir + `\.venv`,
+		"uv1.exe": ofUv(next + "python.exe"), "uv2.exe": ofUv(next + "pythonw.exe"), "uv3.exe": ofUv(`C:\Python\python.exe`)} {
 		if got, err := os.ReadFile(filepath.Join(b.Dir, ".venv/Scripts", p)); err != nil || string(got) != want {
 			t.Errorf("%s: got %q, want %q (%v)", p, got, want, err)
 		}

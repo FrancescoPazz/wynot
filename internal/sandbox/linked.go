@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -244,6 +245,15 @@ func (b *Box) moveScripts(venv string) {
 		}
 	}
 	move := mover(b.Root, b.Dir)
+	// On Windows, the programs that uv makes have the path of Python in them, after a zero, and
+	// its length somewhere else. They also take a path relative to themselves, and more than one
+	// backslash counts as one, so they get a path that is as long as the old one.
+	at, _ := filepath.Rel(b.Dir, venv)
+	ofUv := regexp.MustCompile(`(?i)\x00` + regexp.QuoteMeta(filepath.Join(b.Root, at, "Scripts")) + `\\pythonw?\.exe`)
+	sameLength := func(m []byte) []byte {
+		name := bytes.LastIndexByte(m, '\\') + 1
+		return []byte("\x00." + strings.Repeat(`\`, name-2) + string(m[name:]))
+	}
 	entries, _ := os.ReadDir(bin)
 	for _, e := range entries {
 		fi, err := e.Info()
@@ -258,15 +268,14 @@ func (b *Box) moveScripts(venv string) {
 		start, end := 0, len(data)
 		if bytes.Contains(data, []byte{0}) {
 			// On Windows, pip.exe is a program, then a line with the Python to use, then a zip file.
-			if end = bytes.Index(data, []byte("\nPK\x03\x04")); end < 0 {
-				continue
-			}
+			end = max(0, bytes.Index(data, []byte("\nPK\x03\x04")))
 			if start = bytes.LastIndex(data[:end], []byte("#!")); start < 0 {
-				continue
+				start, end = 0, 0
 			}
 		}
-		if moved := string(data[:start]) + move(string(data[start:end])) + string(data[end:]); moved != string(data) {
-			os.WriteFile(p, []byte(moved), fi.Mode().Perm())
+		moved := ofUv.ReplaceAllFunc([]byte(string(data[:start])+move(string(data[start:end]))+string(data[end:])), sameLength)
+		if !bytes.Equal(moved, data) {
+			os.WriteFile(p, moved, fi.Mode().Perm())
 		}
 	}
 }
