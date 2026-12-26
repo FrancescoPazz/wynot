@@ -165,6 +165,55 @@ func TestVirtualEnvironmentsUseTheirOwnPython(t *testing.T) {
 	}
 }
 
+// The programs that uv makes on Windows, such as pytest.exe, have the path of Python in them:
+// in the middle, or, if uv is older, at the end. Its length must not change.
+func TestProgramsOfUvUseThePythonOfTheCopy(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("elsewhere, uv makes scripts")
+	}
+	d, err := fsx.Real(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gittest.Git(t, d, "init", "-q")
+	bin := filepath.Join(d, `.venv\Scripts`)
+	program := func(python string) string {
+		return "MZ\x00\x01\x00" + python + "PK\x03\x04__main__.py#!" + python + "\n# -*- coding: utf-8 -*-\n\x00\x00" + python + "g\x00\x00\x00UVSC"
+	}
+	const outside = `C:\Program Files\Python\python.exe`
+	gittest.Write(t, d, ".gitignore", ".venv\n", "a", "1\n", ".venv/pyvenv.cfg", "", ".venv/Scripts/python.exe", "p\n",
+		".venv/Scripts/tool.exe", program(bin+`\python.exe`),
+		".venv/Scripts/window.exe", program(strings.ToLower(bin)+`\pythonw.exe`),
+		".venv/Scripts/other.exe", program(outside))
+	before := everything(t, d)
+	b := box(t, d)
+	for name, python := range map[string]string{"tool": "python.exe", "window": "pythonw.exe"} {
+		was, _ := os.ReadFile(filepath.Join(bin, name+".exe"))
+		now, err := os.ReadFile(filepath.Join(b.Dir, ".venv/Scripts", name+".exe"))
+		if err != nil || len(now) != len(was) {
+			t.Fatalf("%s: %d bytes, not %d, %v", name, len(now), len(was), err)
+		}
+		size := len(bin) + 1 + len(python)
+		for _, at := range []int{5, len(now) - 8 - size} {
+			// uv takes a path that is not absolute as one next to the program.
+			got := string(now[at : at+size])
+			if filepath.IsAbs(got) || filepath.Clean(got) != python {
+				t.Errorf("%s uses %q", name, got)
+			}
+			copy(now[at:], was[at:at+size])
+		}
+		if string(now) != string(was) {
+			t.Errorf("%s: something else has changed: %q", name, now)
+		}
+	}
+	if other, _ := os.ReadFile(filepath.Join(b.Dir, ".venv/Scripts/other.exe")); string(other) != program(outside) {
+		t.Errorf("%q", other)
+	}
+	if after := everything(t, d); after != before {
+		t.Errorf("before:\n%s\nafter:\n%s", before, after)
+	}
+}
+
 func TestLinksWhatCannotBeCopied(t *testing.T) {
 	linked := func(b *Box) bool {
 		t.Helper()
