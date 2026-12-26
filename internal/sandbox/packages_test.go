@@ -165,55 +165,6 @@ func TestVirtualEnvironmentsUseTheirOwnPython(t *testing.T) {
 	}
 }
 
-// The programs that uv makes on Windows, such as pytest.exe, have the path of Python in them:
-// in the middle, or, if uv is older, at the end. Its length must not change.
-func TestProgramsOfUvUseThePythonOfTheCopy(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("elsewhere, uv makes scripts")
-	}
-	d, err := fsx.Real(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	gittest.Git(t, d, "init", "-q")
-	bin := filepath.Join(d, `.venv\Scripts`)
-	program := func(python string) string {
-		return "MZ\x00\x01\x00" + python + "PK\x03\x04__main__.py#!" + python + "\n# -*- coding: utf-8 -*-\n\x00\x00" + python + "g\x00\x00\x00UVSC"
-	}
-	const outside = `C:\Program Files\Python\python.exe`
-	gittest.Write(t, d, ".gitignore", ".venv\n", "a", "1\n", ".venv/pyvenv.cfg", "", ".venv/Scripts/python.exe", "p\n",
-		".venv/Scripts/tool.exe", program(bin+`\python.exe`),
-		".venv/Scripts/window.exe", program(strings.ToLower(bin)+`\pythonw.exe`),
-		".venv/Scripts/other.exe", program(outside))
-	before := everything(t, d)
-	b := box(t, d)
-	for name, python := range map[string]string{"tool": "python.exe", "window": "pythonw.exe"} {
-		was, _ := os.ReadFile(filepath.Join(bin, name+".exe"))
-		now, err := os.ReadFile(filepath.Join(b.Dir, ".venv/Scripts", name+".exe"))
-		if err != nil || len(now) != len(was) {
-			t.Fatalf("%s: %d bytes, not %d, %v", name, len(now), len(was), err)
-		}
-		size := len(bin) + 1 + len(python)
-		for _, at := range []int{5, len(now) - 8 - size} {
-			// uv takes a path that is not absolute as one next to the program.
-			got := string(now[at : at+size])
-			if filepath.IsAbs(got) || filepath.Clean(got) != python {
-				t.Errorf("%s uses %q", name, got)
-			}
-			copy(now[at:], was[at:at+size])
-		}
-		if string(now) != string(was) {
-			t.Errorf("%s: something else has changed: %q", name, now)
-		}
-	}
-	if other, _ := os.ReadFile(filepath.Join(b.Dir, ".venv/Scripts/other.exe")); string(other) != program(outside) {
-		t.Errorf("%q", other)
-	}
-	if after := everything(t, d); after != before {
-		t.Errorf("before:\n%s\nafter:\n%s", before, after)
-	}
-}
-
 func TestLinksWhatCannotBeCopied(t *testing.T) {
 	linked := func(b *Box) bool {
 		t.Helper()
@@ -343,11 +294,20 @@ func TestLaunchersUseThePythonOfTheCopy(t *testing.T) {
 	launcher := func(root string) string {
 		return "MZ\x00stub #!not this\x00" + `#!"` + root + `\.venv\Scripts\python.exe" -E` + "\r\nPK\x03\x04 " + d + `\.venv` + "\x00"
 	}
+	// The programs of uv have the path in the middle, or, if uv is older, at the end. It must stay
+	// as long as it is, and one that is not absolute starts where the program is.
+	bin := d + `\.venv\Scripts`
+	next := "." + strings.Repeat(`\`, len(bin))
+	ofUv := func(python string) string {
+		return "MZ\x00" + python + "PK\x03\x04#!" + bin + `\python.exe` + "\n\x00" + python + "g\x00\x00\x00UVSC"
+	}
 	gittest.Git(t, d, "init", "-q")
+	gittest.Write(t, d, ".venv/Scripts/uv1.exe", ofUv(bin+`\python.exe`), ".venv/Scripts/uv2.exe", ofUv(strings.ToLower(bin)+`\pythonw.exe`), ".venv/Scripts/uv3.exe", ofUv(`C:\Python\python.exe`))
 	gittest.Write(t, d, ".gitignore", ".venv\n", "a", "1\n", ".venv/pyvenv.cfg", "", ".venv/Scripts/pip.exe", launcher(d), ".venv/Scripts/python.exe", "MZ\x00 #! "+d+" \x00", ".venv/Scripts/activate.bat", "set VIRTUAL_ENV="+d+`\.venv`)
 	before := everything(t, d)
 	b := box(t, d)
-	for p, want := range map[string]string{"pip.exe": launcher(b.Dir), "python.exe": "MZ\x00 #! " + d + " \x00", "activate.bat": "set VIRTUAL_ENV=" + b.Dir + `\.venv`} {
+	for p, want := range map[string]string{"pip.exe": launcher(b.Dir), "python.exe": "MZ\x00 #! " + d + " \x00", "activate.bat": "set VIRTUAL_ENV=" + b.Dir + `\.venv`,
+		"uv1.exe": ofUv(next + "python.exe"), "uv2.exe": ofUv(next + "pythonw.exe"), "uv3.exe": ofUv(`C:\Python\python.exe`)} {
 		if got, err := os.ReadFile(filepath.Join(b.Dir, ".venv/Scripts", p)); err != nil || string(got) != want {
 			t.Errorf("%s: got %q, want %q (%v)", p, got, want, err)
 		}
