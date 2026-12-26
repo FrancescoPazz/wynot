@@ -2,7 +2,7 @@
 
 What changes for people who use `wynot`. Version numbers follow [semantic versioning](https://semver.org): before 1.0, a new second number may change how things work.
 
-## Unreleased
+## [0.5.1](https://github.com/FrancescoPazz/wynot/releases/tag/v0.5.1) - 2026-12-26
 
 - **Fixed:** on Windows, `wynot` did not find a changed package if [uv](https://docs.astral.sh/uv/) had made the virtual environment, for example with `uv run pytest`. It said that it could not find a version that works, because `pytest.exe` and similar programs still used the packages of your project instead of those in the throwaway copy ([#46](https://github.com/FrancescoPazz/wynot/issues/46)).
 
