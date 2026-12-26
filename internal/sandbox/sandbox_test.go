@@ -109,6 +109,16 @@ func symlink(t *testing.T, target, link string) bool {
 
 func box(t *testing.T, dir string) *Box {
 	t.Helper()
+	b, err := New(t.Context(), repo(t, dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { b.Close() })
+	return b
+}
+
+func repo(t *testing.T, dir string) *gitx.Repo {
+	t.Helper()
 	r, err := gitx.Find(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -119,12 +129,15 @@ func box(t *testing.T, dir string) *Box {
 	if _, err := r.Snapshot(); err != nil {
 		t.Fatal(err)
 	}
-	b, err := New(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { b.Close() })
-	return b
+	return r
+}
+
+// inBothWays runs a test with links to what is installed, as if that were too large, and with copies.
+func inBothWays(t *testing.T, test func(t *testing.T, links bool)) {
+	defer func(n int) { maxCloneFiles = n }(maxCloneFiles)
+	t.Run("copies", func(t *testing.T) { test(t, false) })
+	maxCloneFiles = 0
+	t.Run("links", func(t *testing.T) { test(t, true) })
 }
 
 func steps(s ...string) Command {
@@ -214,37 +227,39 @@ func TestTheProjectIsNeverModified(t *testing.T) {
 
 // An older version can have files where the copy now has a link to the real directory.
 func TestOldFilesStayOutOfWhatIsLinked(t *testing.T) {
-	d := t.TempDir()
-	gittest.Git(t, d, "init", "-q")
-	gittest.Write(t, d, ".gitignore", "node_modules\nvendor\nuploads\nsmall\n", "src/a", "1\n", "node_modules/pkg/i.js", "p\n", "node_modules/@org/lib/i.js", "p\n",
-		"vendor/deep/lib", "v\n", "uploads/big", "", "uploads/u", "u\n", "small/s", "s\n")
-	os.Truncate(filepath.Join(d, "uploads/big"), maxCopyBytes+1)
-	if err := fsx.Link(t.TempDir(), filepath.Join(d, "node_modules", "global")); err != nil {
-		t.Fatal(err)
-	}
-	before := everything(t, d)
-	b := box(t, d)
-	for p, want := range map[string]string{
-		"src/a": "", "small/s": "", "small/new": "", "vendors/lib": "", "node_modules/gone/i.js": "",
-		"vendor/deep/lib": "vendor", "vendor/new": "vendor", "vendor": "vendor", "Vendor/deep/lib": "Vendor", "uploads/u": "uploads",
-		"node_modules/pkg/i.js": "node_modules/pkg", "node_modules/@org/lib/i.js": "node_modules/@org/lib", "node_modules/global/i.js": "node_modules/global",
-	} {
-		if got := b.Fixed(p); got != want {
-			t.Errorf("Fixed(%q) is %q, want %q", p, got, want)
+	inBothWays(t, func(t *testing.T, links bool) {
+		d := t.TempDir()
+		gittest.Git(t, d, "init", "-q")
+		gittest.Write(t, d, ".gitignore", "node_modules\nvendor\nuploads\nsmall\n", "src/a", "1\n", "node_modules/pkg/i.js", "p\n", "node_modules/@org/lib/i.js", "p\n",
+			"vendor/deep/lib", "v\n", "uploads/big", "", "uploads/u", "u\n", "small/s", "s\n")
+		os.Truncate(filepath.Join(d, "uploads/big"), maxCopyBytes+1)
+		if err := fsx.Link(t.TempDir(), filepath.Join(d, "node_modules", "global")); err != nil {
+			t.Fatal(err)
 		}
-	}
-	// Nobody should ask for these, but they must not get through either.
-	for _, p := range []string{"vendor/deep/lib", "vendor/new/x", "uploads/u", "node_modules/pkg/i.js", "node_modules/global/i.js"} {
-		b.overlay = map[string]*File{}
-		if err := b.Apply(map[string]*File{p: {Data: []byte("old\n"), Mode: 0o644}}); err == nil && runtime.GOOS != "darwin" {
-			t.Errorf("%s was written through a link", p)
+		before := everything(t, d)
+		b := box(t, d)
+		for p, want := range map[string]string{
+			"src/a": "", "small/s": "", "small/new": "", "vendors/lib": "", "node_modules/gone/i.js": "",
+			"vendor/deep/lib": "vendor", "vendor/new": "vendor", "vendor": "vendor", "Vendor/deep/lib": "Vendor", "uploads/u": "uploads",
+			"node_modules/pkg/i.js": "node_modules/pkg", "node_modules/@org/lib/i.js": "node_modules/@org/lib", "node_modules/global/i.js": "node_modules/global",
+		} {
+			if got := b.Fixed(p); got != want {
+				t.Errorf("Fixed(%q) is %q, want %q", p, got, want)
+			}
 		}
-		b.overlay = map[string]*File{}
-		b.Apply(map[string]*File{p: nil})
-	}
-	if after := everything(t, d); after != before {
-		t.Fatalf("the project was\n%s\nand is\n%s", before, after)
-	}
+		// Nobody should ask for these, but they must not get through either.
+		for _, p := range []string{"vendor/deep/lib", "vendor/new/x", "uploads/u", "node_modules/pkg/i.js", "node_modules/global/i.js"} {
+			b.overlay = map[string]*File{}
+			if err := b.Apply(map[string]*File{p: {Data: []byte("old\n"), Mode: 0o644}}); err == nil && links {
+				t.Errorf("%s was written through a link", p)
+			}
+			b.overlay = map[string]*File{}
+			b.Apply(map[string]*File{p: nil})
+		}
+		if after := everything(t, d); after != before {
+			t.Fatalf("the project was\n%s\nand is\n%s", before, after)
+		}
+	})
 }
 
 // Putting the copy right again must not go through a link that the command has made.
@@ -269,46 +284,76 @@ func TestLinksThatTheCommandMakes(t *testing.T) {
 	}
 }
 
-// Installed packages and large directories are mostly links, so a command can change the real ones.
-func TestNoticesChangesInWhatIsLinked(t *testing.T) {
-	d := t.TempDir()
+// Deleting the copy must not go through links either, wherever they lead.
+func TestDeletesOnlyTheCopy(t *testing.T) {
+	d, out := t.TempDir(), t.TempDir()
 	gittest.Git(t, d, "init", "-q")
-	gittest.Write(t, d, ".gitignore", "node_modules\n.venv\nuploads\nhuge\n", "a", "1\n", "node_modules/.package-lock.json", "l\n",
-		"node_modules/pkg/i.js", "p\n", "node_modules/pkg/old.js", "p\n", "node_modules/@org/lib/i.js", "p\n", "node_modules/other/i.js", "p\n",
-		"node_modules/.bun/lib@1/node_modules/lib/i.js", "p\n", "node_modules/.prisma/client/i.js", "p\n", "node_modules/.vite/deps/x.js", "x\n",
-		".venv/lib/x.py", "x\n", ".venv/lib/__pycache__/x.pyc", "x\n", "uploads/big", "", "uploads/deep/u", "u\n")
-	os.Truncate(filepath.Join(d, "uploads/big"), maxCopyBytes+1)
-	if err := fsx.Link(filepath.Join(d, "node_modules/.bun/lib@1/node_modules/lib"), filepath.Join(d, "node_modules/lib")); err != nil {
-		t.Fatal(err)
-	}
-	change := []string{"put node_modules/pkg/i.js q", "rm node_modules/pkg/old.js", "put node_modules/@org/lib/new.js x", "put node_modules/lib/i.js q", "put .venv/lib/x.py dirty", "put uploads/deep/u dirty"}
-	want := []string{".venv/lib/x.py", "node_modules/.bun/lib@1/node_modules/lib/i.js", "node_modules/.prisma/client/i.js", "node_modules/@org/lib/new.js", "node_modules/pkg/i.js", "node_modules/pkg/old.js", "uploads/deep/u"}
-	if runtime.GOOS == "linux" { // the others copy files of any size
-		gittest.Write(t, d, "huge", "")
-		os.Truncate(filepath.Join(d, "huge"), maxCopyFile+1)
-		change, want = append(change, "put huge x"), slices.Insert(want, 1, "huge")
-	}
+	gittest.Write(t, d, ".gitignore", "node_modules\n", "a", "1\n", "sub/b", "2\n", "node_modules/pkg/lib/i.js", "p\n")
+	gittest.Write(t, out, "a", "other\n", "sub/b", "other\n")
+	project, before := everything(t, d), everything(t, out)
 	b := box(t, d)
-	if r := run(t, b, "put a dirty", "put node_modules/.package-lock.json dirty", "rm node_modules/other", "gone node_modules/.vite", "put .venv/lib/__pycache__/x.pyc dirty"); !r.Passed {
+	if r := run(t, b, "link "+out+" sub/out", "link "+out+"/sub node_modules/pkg/lib/out", "link "+d+" project", "link "+b.Dir+" sub/up"); !r.Passed {
 		t.Fatalf("%+v", r)
 	}
-	if got := b.Changed(); len(got) > 0 {
-		t.Fatalf("nothing in the project has changed, but got %q", got)
+	os.Chmod(filepath.Join(b.Dir, "a"), 0o444)
+	os.Chmod(filepath.Join(b.Dir, "node_modules/pkg/lib"), 0o555)
+	os.Chmod(filepath.Join(b.Dir, "node_modules/pkg"), 0)
+	if err := b.Close(); err != nil {
+		t.Error(err)
 	}
-	if runtime.GOOS == "darwin" { // the copy has its own, but a script that knows the path can still change these
-		t.Chdir(d)
-		for _, step := range change {
-			if err := do(strings.Fields(step)); err != nil {
-				t.Fatal(err)
-			}
+	if _, err := os.Lstat(b.tmp); !os.IsNotExist(err) {
+		t.Errorf("the copy is still there: %v", err)
+	}
+	if after := everything(t, out); after != before {
+		t.Errorf("before:\n%s\nafter:\n%s", before, after)
+	}
+	if after := everything(t, d); after != project {
+		t.Errorf("the project was:\n%s\nand is:\n%s", project, after)
+	}
+}
+
+// Where installed packages and large directories are links, a command can change the real ones.
+func TestNoticesChangesInWhatIsLinked(t *testing.T) {
+	inBothWays(t, func(t *testing.T, links bool) {
+		d := t.TempDir()
+		gittest.Git(t, d, "init", "-q")
+		gittest.Write(t, d, ".gitignore", "node_modules\n.venv\nuploads\nhuge\n", "a", "1\n", "node_modules/.package-lock.json", "l\n",
+			"node_modules/pkg/i.js", "p\n", "node_modules/pkg/old.js", "p\n", "node_modules/@org/lib/i.js", "p\n", "node_modules/other/i.js", "p\n",
+			"node_modules/.bun/lib@1/node_modules/lib/i.js", "p\n", "node_modules/.prisma/client/i.js", "p\n", "node_modules/.vite/deps/x.js", "x\n",
+			".venv/lib/x.py", "x\n", ".venv/lib/__pycache__/x.pyc", "x\n", "uploads/big", "", "uploads/deep/u", "u\n")
+		os.Truncate(filepath.Join(d, "uploads/big"), maxCopyBytes+1)
+		if err := fsx.Link(filepath.Join(d, "node_modules/.bun/lib@1/node_modules/lib"), filepath.Join(d, "node_modules/lib")); err != nil {
+			t.Fatal(err)
 		}
-	} else if r := run(t, b, append(change, "gone node_modules/.prisma")...); !r.Passed {
-		t.Fatalf("%+v", r)
-	}
-	gittest.Write(t, d, "node_modules/.prisma/client/i.js", "q\n") // as a package does that knows its real path
-	if got := b.Changed(); !slices.Equal(got, want) {
-		t.Fatalf("got %q, want %q", got, want)
-	}
+		change := []string{"put node_modules/pkg/i.js q", "rm node_modules/pkg/old.js", "put node_modules/@org/lib/new.js x", "put node_modules/lib/i.js q", "put .venv/lib/x.py dirty", "put uploads/deep/u dirty"}
+		want := []string{".venv/lib/x.py", "node_modules/.bun/lib@1/node_modules/lib/i.js", "node_modules/.prisma/client/i.js", "node_modules/@org/lib/new.js", "node_modules/pkg/i.js", "node_modules/pkg/old.js", "uploads/deep/u"}
+		if links && runtime.GOOS == "linux" { // elsewhere a single file is always copied
+			gittest.Write(t, d, "huge", "")
+			os.Truncate(filepath.Join(d, "huge"), maxCopyFile+1)
+			change, want = append(change, "put huge x"), slices.Insert(want, 1, "huge")
+		}
+		b := box(t, d)
+		if r := run(t, b, "put a dirty", "put node_modules/.package-lock.json dirty", "rm node_modules/other", "gone node_modules/.vite", "put .venv/lib/__pycache__/x.pyc dirty"); !r.Passed {
+			t.Fatalf("%+v", r)
+		}
+		if got := b.Changed(); len(got) > 0 {
+			t.Fatalf("nothing in the project has changed, but got %q", got)
+		}
+		if !links { // the copy has its own, but a script that knows the path can still change these
+			t.Chdir(d)
+			for _, step := range change {
+				if err := do(strings.Fields(step)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		} else if r := run(t, b, append(change, "gone node_modules/.prisma")...); !r.Passed {
+			t.Fatalf("%+v", r)
+		}
+		gittest.Write(t, d, "node_modules/.prisma/client/i.js", "q\n") // as a package does that knows its real path
+		if got := b.Changed(); !slices.Equal(got, want) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
 }
 
 func TestOnlyTheUserCanReadTheCopy(t *testing.T) {

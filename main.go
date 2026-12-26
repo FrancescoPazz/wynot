@@ -43,8 +43,8 @@ Options, before the command:
   --yes                do not ask, even if the command looks risky to repeat
   --json               print the result as JSON on standard output
 
-Every attempt happens in a throwaway copy of your project. Installed packages and
-large ignored directories are often only linked: wynot stops if the command changes them.
+Every attempt happens in a throwaway copy of your project. If installed packages or other
+ignored files are too large to copy, they are linked: wynot stops if the command changes them.
 `
 
 type list []string

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/FrancescoPazz/wynot/internal/hunt"
+	"github.com/FrancescoPazz/wynot/internal/state"
 )
 
 const windows = runtime.GOOS == "windows"
@@ -777,6 +778,7 @@ func TestFilesThatWereNotIgnored(t *testing.T) {
 				t.Fatalf("the project was changed: %q", got)
 			}
 			p.expect(r, log, c.want, c.culprits...)
+			r.Suspects = slices.DeleteFunc(r.Suspects, func(c state.Change) bool { return c.Kind == state.Service }) // other programs on this computer
 			if name == "to blame" && (len(r.Suspects) != 2 || r.Suspects[0].Name != "uploads" || r.Suspects[1].Name != "vendor") {
 				t.Fatalf("it should say that this was not put back: %+v\n%s", r.Suspects, log)
 			}
@@ -789,19 +791,17 @@ func TestStopsWhenInstalledPackagesChange(t *testing.T) {
 	p := newProject(t, checker+`echo node_modules > .gitignore; mkdir -p node_modules/pkg; echo 1 > node_modules/pkg/i.js; echo 1 > a.txt
 		echo "echo x >> '$PWD/node_modules/pkg/i.js'" > node_modules/pkg/patch.sh
 		git add .; git commit -qm 1; echo BUG > a.txt`)
-	if runtime.GOOS == "darwin" { // the copy has its own packages
-		r, log := p.wynot("[ -e .git ] || echo x >> node_modules/pkg/i.js; ./check.sh")
-		p.expect(r, log, hunt.Found, "a.txt:1")
-		if got := p.sh("cat node_modules/pkg/i.js"); got != "1\n" {
-			t.Fatalf("the project was changed: %q", got)
-		}
-		// "pkg" is satisfied with whatever is installed, so a run must not leave another version for the next.
-		q := newProject(t, `echo node_modules > .gitignore; echo 'pkg<2' > needs; git add .; git commit -qm 1; echo pkg > needs; mkdir -p node_modules/pkg; echo 2 > node_modules/pkg/i.js`)
-		r, log = q.wynot("grep -q '<2' needs && echo 1 > node_modules/pkg/i.js; grep -q 1 node_modules/pkg/i.js")
-		q.expect(r, log, hunt.Found, "needs:1")
+	r, log := p.wynot("[ -e .git ] || echo x >> node_modules/pkg/i.js; ./check.sh")
+	p.expect(r, log, hunt.Found, "a.txt:1")
+	if got := p.sh("cat node_modules/pkg/i.js"); got != "1\n" {
+		t.Fatalf("the project was changed: %q", got)
 	}
-	const line = "[ -e .git ] || sh node_modules/pkg/patch.sh; ./check.sh"
-	r, log := p.wynot(line)
+	// "pkg" is satisfied with whatever is installed, so a run must not leave another version for the next.
+	q := newProject(t, `echo node_modules > .gitignore; echo 'pkg<2' > needs; git add .; git commit -qm 1; echo pkg > needs; mkdir -p node_modules/pkg; echo 2 > node_modules/pkg/i.js`)
+	r, log = q.wynot("grep -q '<2' needs && echo 1 > node_modules/pkg/i.js; grep -q 1 node_modules/pkg/i.js")
+	q.expect(r, log, hunt.Found, "needs:1")
+	const line = "[ -e .git ] || sh node_modules/pkg/patch.sh; ./check.sh" // the script knows the path of the project
+	r, log = p.wynot(line)
 	p.expect(r, log, hunt.ProjectChanged)
 	if r.Runs != 1 || !slices.Equal(r.Changed, []string{"node_modules/pkg/i.js"}) || !strings.Contains(log, "node_modules/pkg/i.js") || !strings.Contains(log, "--allow-changes") {
 		t.Fatalf("%+v\n%s", r, log)

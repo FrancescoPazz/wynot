@@ -5,9 +5,9 @@ package sandbox
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -52,6 +52,7 @@ type Box struct {
 	// deliberately not copied. Copied lists build output that was.
 	Left, Copied []string
 
+	ctx     context.Context // ends copying
 	tmp     string
 	overlay map[string]*File // what currently differs from the project
 	orig    map[string]*File // project content of every path ever overlaid
@@ -59,14 +60,14 @@ type Box struct {
 	wrote   map[string]*File // what we wrote after the first copy, for the same reason
 	pyPath  []string
 
-	linked   []link           // what is too large to copy
-	hidden   []link           // directories in node_modules that are only there if they can be cloned
+	linked   []link           // what may be too large to copy
+	hidden   []link           // directories in node_modules that are only there if they can be copied
 	packages []link           // links in node_modules to other packages
 	files    []string         // ignored files, and links
 	fixed    map[string]bool  // the paths of all these but hidden in the project, in lower case; false if files
 	before   map[string]stamp // the files behind linked, when the copy was made
 
-	clones map[string]map[string]stamp // the files in every ignored path of the copy that has clones
+	clones map[string]map[string]stamp // the files in the ignored paths of linked, if they were copied
 	aside  map[string]string           // where directories are that have made room for a file, by Key
 
 	anyCase bool              // the disk sees Conf and conf as the same name
@@ -81,7 +82,7 @@ type stamp struct {
 }
 
 // New copies a project. The repository must have a fresh snapshot.
-func New(r *gitx.Repo) (*Box, error) {
+func New(ctx context.Context, r *gitx.Repo) (*Box, error) {
 	files, err := r.Files()
 	if err != nil {
 		return nil, err
@@ -100,7 +101,7 @@ func New(r *gitx.Repo) (*Box, error) {
 		return nil, err
 	}
 	// Some tools derive names from the directory, so keep the last component.
-	b := &Box{Root: r.Root, Dir: filepath.Join(tmp, filepath.Base(r.Root)), tmp: tmp,
+	b := &Box{Root: r.Root, Dir: filepath.Join(tmp, filepath.Base(r.Root)), ctx: ctx, tmp: tmp,
 		overlay: map[string]*File{}, orig: map[string]*File{}, stamps: map[string]stamp{}, wrote: map[string]*File{}, aside: map[string]string{}}
 	_, err = os.Lstat(filepath.Join(filepath.Dir(tmp), strings.ToUpper(filepath.Base(tmp))))
 	if b.anyCase = err == nil; b.anyCase {
@@ -114,7 +115,10 @@ func New(r *gitx.Repo) (*Box, error) {
 			}
 		}
 	}
-	if err := b.fill(files, extra); err != nil {
+	if err = b.fill(files, extra); err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		b.Close()
 		return nil, err
 	}
@@ -126,28 +130,13 @@ func removeStale() {
 	old, _ := filepath.Glob(filepath.Join(os.TempDir(), "wynot-*"))
 	for _, d := range old {
 		if fi, err := os.Lstat(d); err == nil && fi.IsDir() && time.Since(fi.ModTime()) > 48*time.Hour {
-			os.RemoveAll(d)
+			removeAll(d)
 		}
 	}
 }
 
 // Close deletes the copy. Links into the project are removed, not followed.
 func (b *Box) Close() error { return removeAll(b.tmp) }
-
-func removeAll(dir string) error {
-	remove := func() error { return os.RemoveAll(dir) }
-	if err := fsx.Retry(remove); err == nil {
-		return nil
-	}
-	// Some tools make directories read-only.
-	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if d != nil && d.IsDir() {
-			os.Chmod(p, 0o700)
-		}
-		return nil
-	})
-	return remove()
-}
 
 func (b *Box) fill(files, extra []string) error {
 	if err := os.MkdirAll(b.Dir, 0o755); err != nil {
@@ -193,21 +182,26 @@ func (b *Box) fill(files, extra []string) error {
 	}
 	var large []string
 	for _, p := range extra {
-		n := len(b.linked) + len(b.hidden)
+		linked, hidden := len(b.linked), len(b.hidden)
 		if err := b.addExtra(p); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("copying %s: %w", p, err)
 		}
-		if len(b.linked)+len(b.hidden) > n {
+		for _, ls := range [][]link{b.linked[linked:], b.hidden[hidden:]} {
+			for i := range ls {
+				ls[i].of = p
+			}
+		}
+		if len(b.linked)+len(b.hidden) > linked+hidden {
 			large = append(large, p)
 		}
 	}
-	cloned, err := b.addLinked()
+	own, err := b.addLinked()
 	if err != nil {
 		return fmt.Errorf("copying the project: %w", err)
 	}
-	if cloned {
-		b.clones = map[string]map[string]stamp{}
-		for _, p := range large {
+	b.clones = map[string]map[string]stamp{}
+	for _, p := range large {
+		if own[p] {
 			b.clones[p] = b.listClones(p)
 		}
 	}
@@ -235,7 +229,7 @@ func (b *Box) addExtra(p string) error {
 		return nil
 	case !fi.IsDir():
 		if fi.Size() > maxCopyFile {
-			b.linked = append(b.linked, link{src, dst})
+			b.linked = append(b.linked, link{from: src, to: dst})
 			return nil
 		}
 		b.files = append(b.files, p)
@@ -247,14 +241,14 @@ func (b *Box) addExtra(p string) error {
 	case base == "node_modules":
 		return b.linkNodeModules(src, dst)
 	case gitx.IsDependencyDir(p):
-		b.linked = append(b.linked, link{src, dst})
+		b.linked = append(b.linked, link{from: src, to: dst})
 		return nil
 	case !small(src):
 		if gitx.IsOutputDir(p) {
 			b.Left = append(b.Left, p)
 			return nil
 		}
-		b.linked = append(b.linked, link{src, dst})
+		b.linked = append(b.linked, link{from: src, to: dst})
 		return nil
 	}
 	if gitx.IsOutputDir(p) {
@@ -356,7 +350,7 @@ func (b *Box) linkNodeModules(src, dst string) error {
 			// Let the copy grow its own .vite and .cache, and also its own stores, or
 			// installing packages would change the real ones. Links still lead there.
 			if !cacheDirs.MatchString(name) && !gitx.IsOutputDir(name) {
-				b.hidden = append(b.hidden, link{from, to})
+				b.hidden = append(b.hidden, link{from: from, to: to})
 			}
 		case fsx.IsLink(from, e.Type()):
 			real, err := fsx.Real(from)
@@ -365,12 +359,12 @@ func (b *Box) linkNodeModules(src, dst string) error {
 			}
 			rel, ok := inside(b.Root, real)
 			if !ok || gitx.InDir(filepath.ToSlash(rel), []string{"node_modules"}) {
-				b.packages = append(b.packages, link{real, to})
+				b.packages = append(b.packages, link{from: real, to: to})
 			} else if err := fsx.Link(filepath.Join(b.Dir, rel), to); err != nil {
 				return err
 			}
 		default:
-			b.linked = append(b.linked, link{from, to})
+			b.linked = append(b.linked, link{from: from, to: to})
 		}
 	}
 	return nil
@@ -471,23 +465,7 @@ func copyPath(src, dst, root, copyRoot string) (stamp, error) {
 	if !fi.Mode().IsRegular() {
 		return stamp{}, fs.ErrNotExist // sockets and pipes: nothing to copy
 	}
-	in, err := os.Open(src)
-	if err != nil {
-		return stamp{}, err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fi.Mode().Perm()|0o200)
-	if err != nil {
-		return stamp{}, err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return stamp{}, err
-	}
-	if err := out.Close(); err != nil {
-		return stamp{}, err
-	}
-	if err := os.Chtimes(dst, fi.ModTime(), fi.ModTime()); err != nil {
+	if err := fsx.Copy(src, dst, fi); err != nil {
 		return stamp{}, err
 	}
 	return stampOf(dst)

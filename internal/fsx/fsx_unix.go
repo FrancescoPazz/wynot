@@ -5,6 +5,7 @@
 package fsx
 
 import (
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -12,6 +13,28 @@ import (
 
 // Link makes to stand for from, which must be an absolute path.
 func Link(from, to string) error { return os.Symlink(from, to) }
+
+// Copy copies a regular file with its time. The copy can be written to. On Linux this
+// takes no space if the disk can share the data of two files.
+func Copy(from, to string, fi fs.FileInfo) error {
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(to, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, fi.Mode().Perm()|0o200)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Chtimes(to, fi.ModTime(), fi.ModTime())
+}
 
 // IsLink reports whether p, with the mode that Lstat or ReadDir gave, is a link.
 func IsLink(p string, m fs.FileMode) bool { return m&fs.ModeSymlink != 0 }
