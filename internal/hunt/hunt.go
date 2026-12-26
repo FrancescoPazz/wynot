@@ -623,6 +623,13 @@ func (h *hunter) accept(ctx context.Context, res *Result, undone map[string]*san
 		return res, nil
 	}
 	res.StillEnough = true
+	for p := range undone {
+		for q := range undone {
+			if p != q && h.box.Clash(p, q) {
+				return res, nil // one takes the place of the other: better done by hand
+			}
+		}
+	}
 	res.Undo, res.Now = undone, map[string]*sandbox.File{}
 	for p := range undone {
 		f, err := h.box.Read(p)
@@ -706,6 +713,13 @@ func (h *hunter) overlay(v version) (map[string]*sandbox.File, error) {
 			o[c.OldPath] = f
 		}
 	}
+	for p, f := range o {
+		if other := h.box.Taken(p); f != nil && other != "" {
+			if g, changed := o[other]; !changed || g != nil {
+				delete(o, p) // both were there then, but this disk only has room for one
+			}
+		}
+	}
 	h.trees[v.tree] = o
 	return o, nil
 }
@@ -727,7 +741,21 @@ func (h *hunter) diff(from, to string) ([]gitx.Change, error) {
 		}
 		out = append(out, c)
 	}
-	return out, err
+	// Where README and Readme are the same file, it is not new if the other one is gone.
+	gone := map[string]gitx.Change{}
+	for _, c := range out {
+		if c.NewSHA == "" && !c.Submodule() {
+			gone[h.box.Key(c.Path)] = c
+		}
+	}
+	renamed := map[string]bool{}
+	for i, c := range out {
+		if old, ok := gone[h.box.Key(c.Path)]; ok && c.OldSHA == "" && !c.Submodule() {
+			out[i].OldPath, out[i].OldSHA, out[i].OldMode = old.Path, old.OldSHA, old.OldMode
+			renamed[old.Path] = true
+		}
+	}
+	return slices.DeleteFunc(out, func(c gitx.Change) bool { return c.NewSHA == "" && renamed[c.Path] }), err
 }
 
 func (h *hunter) untested(c state.Change) {

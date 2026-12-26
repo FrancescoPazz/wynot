@@ -323,6 +323,60 @@ func TestPathsThatChangedKind(t *testing.T) {
 	}
 }
 
+// Most disks on Windows and macOS see Conf and conf as the same name, but Git does not.
+func TestLetterCase(t *testing.T) {
+	t.Parallel()
+	const (
+		dir    = "mkdir Conf; echo x > Conf/x; echo y > Conf/y; "
+		rename = "git mv Conf t; git mv t conf; "
+		bug    = "echo BUG > a.txt; "
+		both   = "git -c core.ignorecase=false update-index --add --cacheinfo 100644,$(echo two | git hash-object -w --stdin),Old.txt; git commit -qm 0; "
+	)
+	probe := t.TempDir()
+	os.Mkdir(filepath.Join(probe, "a"), 0o755)
+	_, err := os.Lstat(filepath.Join(probe, "A"))
+	ignored := err == nil
+	for name, c := range map[string]struct{ setup, change, cmd, culprit, detail, otherwise string }{
+		"file to directory":           {"echo old > Conf; ", "git rm -q Conf; mkdir conf; echo x > conf/x; echo y > conf/y; " + bug, "./check.sh", "a.txt:1", "", ""},
+		"file to directory, to blame": {"echo old > Conf; ", "git rm -q Conf; mkdir conf; echo x > conf/x; echo y > conf/y; ", "grep old Conf", "Conf", "is a directory now", "was deleted"},
+		"directory to file":           {dir, "git rm -rq Conf; echo new > conf; " + bug, "./check.sh", "a.txt:1", "", ""},
+		"directory to file, to blame": {dir, "git rm -rq Conf; echo new > conf; ", "grep x Conf/x", "Conf/x", "was deleted", "was deleted"},
+		"changed again later":         {dir, "git rm -rq Conf; git commit -qm 2; echo new > conf; git add .; git commit -qm 3; ", "grep -s x Conf/x", "Conf/x", "was deleted", "was deleted"},
+		"ignored files stay":          {"echo local > .gitignore; echo old > Conf; ", "git rm -q Conf; mkdir -p conf/local; echo x > conf/x; echo mine > conf/local/z; " + bug, "test -f Conf || grep mine conf/local/z && ./check.sh", "a.txt:1", "", ""},
+		"file":                        {"seq 9 > Readme; ", "git mv Readme README; " + bug, "./check.sh", "a.txt:1", "", ""},
+		"file, to blame":              {"seq 9 > Readme; ", "git mv Readme README; ", "ls | grep Readme", "README", "was renamed from Readme", "was renamed from Readme"},
+		"file, written again":         {"seq 9 > Readme; ", "git rm -q Readme; echo BUG > README; ", "! cat Readme README 2> /dev/null | grep BUG", "README", "was renamed from Readme", "is new"},
+		"two files, now one":          {"echo one > old.txt; git add .; " + both, "git -c core.ignorecase=false rm -q --cached --ignore-unmatch Old.txt; " + bug, "! grep BUG a.txt || ! test -f old.txt", "a.txt:1", "", ""},
+		"directory":                   {dir, rename + bug, "cat Conf/x conf/x 2> /dev/null | grep x && ./check.sh", "a.txt:1", "", ""},
+		"directory, to blame":         {"mkdir Conf; echo x > Conf/x; ", rename, "ls | grep Conf", "conf/x", "was renamed from Conf/x", "was renamed from Conf/x"},
+		"directory with output":       {"echo out > .gitignore; mkdir Conf; echo x > Conf/x; ", rename, "echo 1 | tee Conf/out conf/out > /dev/null 2>&1; test -f Conf/x && ls | grep Conf", "conf/x", "was renamed from Conf/x", "was renamed from Conf/x"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newProject(t, checker+c.setup+"echo 1 > a.txt; echo 1 > b; git add .; git commit -qm 1; echo 2 > b; "+c.change)
+			before := p.sh("ls -R; git status --short")
+			r, log := p.wynot(c.cmd)
+			p.expect(r, log, hunt.Found, c.culprit)
+			want := c.otherwise
+			if ignored {
+				want = c.detail
+			}
+			if got := r.Culprits[0].Detail; got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+			if ignored && want != "" && strings.Contains(log, "wynot undo") {
+				t.Errorf("this has to be undone by hand\n%s", log)
+			}
+			if !ignored && !strings.Contains(log, "wynot undo") {
+				t.Errorf("this can be undone here\n%s", log)
+			}
+			if after := p.sh("ls -R; git status --short"); after != before && name != "directory with output" {
+				t.Errorf("before:\n%s\nafter:\n%s", before, after)
+			}
+		})
+	}
+}
+
 // Without the privilege to make links, Git for Windows writes a file with the target in it.
 func TestLinksThatAreFiles(t *testing.T) {
 	t.Parallel()

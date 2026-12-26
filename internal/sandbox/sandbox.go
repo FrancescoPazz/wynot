@@ -67,7 +67,11 @@ type Box struct {
 	before   map[string]stamp // the files behind linked, when the copy was made
 
 	clones map[string]map[string]stamp // the files in every ignored path of the copy that has clones
-	aside  map[string]string           // where directories are that have made room for a file
+	aside  map[string]string           // where directories are that have made room for a file, by Key
+
+	anyCase bool              // the disk sees Conf and conf as the same name
+	names   map[string]string // only then: the files of the project, by Key
+	dirs    map[string]string // only then: how directories are spelled in the copy now, by Key
 }
 
 type stamp struct {
@@ -98,6 +102,18 @@ func New(r *gitx.Repo) (*Box, error) {
 	// Some tools derive names from the directory, so keep the last component.
 	b := &Box{Root: r.Root, Dir: filepath.Join(tmp, filepath.Base(r.Root)), tmp: tmp,
 		overlay: map[string]*File{}, orig: map[string]*File{}, stamps: map[string]stamp{}, wrote: map[string]*File{}, aside: map[string]string{}}
+	_, err = os.Lstat(filepath.Join(filepath.Dir(tmp), strings.ToUpper(filepath.Base(tmp))))
+	if b.anyCase = err == nil; b.anyCase {
+		b.names, b.dirs = map[string]string{}, map[string]string{}
+		for _, p := range files {
+			b.names[b.Key(p)] = p
+		}
+		for _, p := range slices.Concat(files, extra) {
+			for d := path.Dir(p); d != "."; d = path.Dir(d) {
+				b.dirs[b.Key(d)] = d
+			}
+		}
+	}
 	if err := b.fill(files, extra); err != nil {
 		b.Close()
 		return nil, err
@@ -485,13 +501,42 @@ func stampOf(p string) (stamp, error) {
 	return stamp{fi.Size(), fi.ModTime(), fi.Mode()}, nil
 }
 
+// Key returns the same for all ways to spell a path that mean the same file in the copy.
+func (b *Box) Key(p string) string {
+	if b.anyCase {
+		return strings.ToLower(p)
+	}
+	return p
+}
+
+// Clash reports whether two paths cannot exist together: one would be a directory that
+// the other is in, or the disk sees them as the same file.
+func (b *Box) Clash(p, q string) bool {
+	p, q = b.Key(p)+"/", b.Key(q)+"/"
+	return strings.HasPrefix(p, q) || strings.HasPrefix(q, p)
+}
+
+// Taken returns the file of the project that the disk would find instead of p, if it
+// has another name, and "" otherwise.
+func (b *Box) Taken(p string) string {
+	if name := b.names[b.Key(p)]; name != p {
+		return name
+	}
+	return ""
+}
+
 // Read returns the project's own version of a path, as it was copied.
 func (b *Box) Read(p string) (*File, error) {
 	if f, ok := b.orig[p]; ok {
 		return f, nil
 	}
+	if b.Taken(p) != "" {
+		b.orig[p] = nil
+		return nil, nil
+	}
 	for d := path.Dir(p); d != "."; d = path.Dir(d) {
 		if fi, err := os.Lstat(filepath.Join(b.Dir, d)); err == nil && !fi.IsDir() {
+			b.orig[p] = nil
 			return nil, nil // below a file there is nothing, and what is behind a link has another path
 		}
 	}
@@ -553,6 +598,9 @@ func (b *Box) Apply(overlay map[string]*File) error {
 		if !ok {
 			want = b.orig[p]
 		}
+		if err := b.spell(path.Dir(p)); err != nil {
+			return err
+		}
 		if err := b.write(p, want); err != nil {
 			return err
 		}
@@ -607,8 +655,8 @@ func (b *Box) write(p string, f *File) error {
 		if err := fsx.Retry(func() error { return os.Rename(full, to) }); err != nil {
 			return err
 		}
-		if _, ok := b.aside[p]; !ok { // otherwise the command has just made this one
-			b.aside[p] = to
+		if _, ok := b.aside[b.Key(p)]; !ok { // otherwise the command has just made this one
+			b.aside[b.Key(p)] = to
 		}
 	}
 	if err := fsx.Retry(func() error { return os.Remove(full) }); err != nil && !os.IsNotExist(err) && f == nil {
@@ -617,8 +665,11 @@ func (b *Box) write(p string, f *File) error {
 	if f == nil {
 		delete(b.stamps, p)
 		delete(b.wrote, p)
-		if from, ok := b.aside[p]; ok {
-			delete(b.aside, p)
+		if from, ok := b.aside[b.Key(p)]; ok {
+			delete(b.aside, b.Key(p))
+			if name, ok := b.dirs[b.Key(p)]; ok {
+				full = filepath.Join(b.Dir, name)
+			}
 			return fsx.Retry(func() error { return os.Rename(from, full) })
 		}
 		// Like Git, do not leave empty directories behind.
@@ -640,6 +691,31 @@ func (b *Box) write(p string, f *File) error {
 	}
 	b.wrote[p] = f
 	b.stamps[p], err = stampOf(full)
+	return err
+}
+
+// spell gives a directory of the copy, and those it is in, exactly these names. It can
+// still be there under another one if it has files that belong to no version.
+func (b *Box) spell(d string) error {
+	if !b.anyCase || d == "." {
+		return nil
+	}
+	if err := b.spell(path.Dir(d)); err != nil {
+		return err
+	}
+	was, ok := b.dirs[b.Key(d)]
+	b.dirs[b.Key(d)] = d
+	if !ok || was == d {
+		return nil
+	}
+	full, err := b.path(d)
+	if err != nil {
+		return err
+	}
+	err = fsx.Retry(func() error { return os.Rename(filepath.Join(b.Dir, was), full) })
+	if os.IsNotExist(err) {
+		return nil
+	}
 	return err
 }
 
@@ -679,7 +755,7 @@ func (b *Box) repair() error {
 // isAside reports whether p is in a directory that has made room for a file.
 func (b *Box) isAside(p string) bool {
 	for d := path.Dir(p); d != "."; d = path.Dir(d) {
-		if _, ok := b.aside[d]; ok {
+		if _, ok := b.aside[b.Key(d)]; ok {
 			return true
 		}
 	}
