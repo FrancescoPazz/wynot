@@ -276,6 +276,53 @@ func TestFileLevelCulprits(t *testing.T) {
 	}
 }
 
+// A path can be a file in one version, and a directory or a link in another.
+func TestPathsThatChangedKind(t *testing.T) {
+	t.Parallel()
+	const (
+		file   = "echo old > conf; "
+		dir    = "mkdir conf; echo x > conf/x; echo y > conf/y; "
+		shared = "mkdir ../shared; echo shared > ../shared/x; echo keep > ../shared/keep; "
+		bug    = "echo BUG > a.txt; "
+	)
+	for name, c := range map[string]struct{ setup, change, cmd, culprit, detail string }{
+		"file to directory":           {file, "rm conf; " + dir + bug, "./check.sh", "a.txt:1", ""},
+		"file to directory, to blame": {file, "rm conf; " + dir, "grep old conf", "conf", "is a directory now"},
+		"directory to file":           {dir, "rm -r conf; echo new > conf; " + bug, "./check.sh", "a.txt:1", ""},
+		"directory to file, to blame": {dir, "rm -r conf; echo new > conf; ", "grep x conf/x", "conf/x", "was deleted"},
+		"directory to link":           {shared + dir, "rm -r conf; ln -s ../shared conf; " + bug, "./check.sh", "a.txt:1", ""},
+		"directory to link, to blame": {shared + dir, "rm -r conf; ln -s ../shared conf; ", "grep -s '^x' conf/x", "conf/x", "was deleted"},
+		"directory to link inside":    {dir + "mkdir other; echo other > other/x; ", "rm -r conf; ln -s other conf; " + bug, "./check.sh && grep other other/x", "a.txt:1", ""},
+		"link to directory":           {shared + "ln -s ../shared conf; ", "rm conf; " + dir + bug, "./check.sh", "a.txt:1", ""},
+		"link to directory, to blame": {shared + "ln -s ../shared conf; ", "rm conf; " + dir, "grep keep conf/keep", "conf", "is a directory now"},
+		"ignored files stay":          {"echo local > .gitignore; " + file, "rm conf; " + dir + "mkdir conf/local; echo mine > conf/local/z; " + bug, "test -f conf || grep mine conf/local/z && ./check.sh", "a.txt:1", ""},
+		"ignored link now":            {shared + dir, "git rm -rq conf; ln -s ../shared conf; echo conf > .gitignore; " + bug, "./check.sh", "a.txt:1", ""},
+		"ignored file now":            {dir, "git rm -rq conf; echo mine > conf; echo conf > .gitignore; " + bug, "./check.sh", "a.txt:1", ""},
+		"changed again later":         {dir, "rm -r conf; git commit -qam 2; echo new > conf; git add .; git commit -qm 3; ", "grep -qs x conf/x", "conf/x", "was deleted"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := newProject(t, checker+c.setup+"echo 1 > a.txt; echo 1 > b; git add .; git commit -qm 1; echo 2 > b; "+c.change)
+			outside := func() string { return p.sh("mkdir -p ../shared; grep -r . ../shared || true") }
+			before := outside()
+			r, log := p.wynot(c.cmd)
+			p.expect(r, log, hunt.Found, c.culprit)
+			if got := r.Culprits[0].Detail; got != c.detail {
+				t.Errorf("got %q, want %q", got, c.detail)
+			}
+			if after := outside(); after != before {
+				t.Errorf("files outside were changed: %q, and now %q", before, after)
+			}
+			if c.detail != "" && strings.Contains(log, "wynot undo") {
+				t.Errorf("this has to be undone by hand\n%s", log)
+			}
+			if name == "changed again later" && strings.Contains(log, "your project with only this undone") {
+				t.Errorf("conf/x cannot be there now, because conf is a file\n%s", log)
+			}
+		})
+	}
+}
+
 // Without the privilege to make links, Git for Windows writes a file with the target in it.
 func TestLinksThatAreFiles(t *testing.T) {
 	t.Parallel()
