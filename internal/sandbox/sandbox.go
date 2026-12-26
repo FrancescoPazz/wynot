@@ -130,7 +130,7 @@ func removeStale() {
 	old, _ := filepath.Glob(filepath.Join(os.TempDir(), "wynot-*"))
 	for _, d := range old {
 		if fi, err := os.Lstat(d); err == nil && fi.IsDir() && time.Since(fi.ModTime()) > 48*time.Hour {
-			removeAll(d)
+			os.RemoveAll(d)
 		}
 	}
 }

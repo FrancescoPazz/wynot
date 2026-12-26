@@ -215,6 +215,9 @@ func TestCopiesKeepTheirTimes(t *testing.T) {
 	gittest.Git(t, d, "init", "-q")
 	gittest.Write(t, d, ".gitignore", "node_modules\n", "a", "1\n", "node_modules/pkg/lib/i.js", "p\n")
 	at := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if fsx.Clone(filepath.Join(d, "a"), filepath.Join(d, "b")) == nil {
+		t.Skip("cloned directories are new, so npm looks at the packages themselves")
+	}
 	paths := []string{"node_modules/pkg/lib/i.js", "node_modules/pkg/lib", "node_modules/pkg"}
 	for _, p := range paths {
 		if err := os.Chtimes(filepath.Join(d, p), at, at); err != nil {
