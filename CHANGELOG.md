@@ -2,7 +2,7 @@
 
 What changes for people who use `wynot`. Version numbers follow [semantic versioning](https://semver.org): before 1.0, a new second number may change how things work.
 
-## Unreleased
+## [0.4.1](https://github.com/FrancescoPazz/wynot/releases/tag/v0.4.1) - 2026-12-26
 
 - **Fixed:** `wynot` stopped with an error if a file had become a directory since the command last worked, or the other way round, or if a directory had become a symbolic link. It now goes on and names the change. If taking it back would mean replacing one with the other, it does not offer `wynot undo` ([#38](https://github.com/FrancescoPazz/wynot/issues/38)).
 - **Fixed:** on Windows and on most Macs, `wynot` could go wrong if a name had changed only in upper and lower case since the command last worked, for example from `Readme` to `README`. It said that no version works, called the command flaky, or stopped with an error. If such a change is to blame, it no longer offers `wynot undo`, which refused to work anyway ([#41](https://github.com/FrancescoPazz/wynot/pull/41)).
