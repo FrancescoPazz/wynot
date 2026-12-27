@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Records the README animation: types into a real shell and films the result.
+Next to it goes a picture of the end, such as output.png.
 
 usage: record.py <project directory> <output.gif>     (wynot must be in PATH)
 needs: pip install pyte cairocffi, ffmpeg, and the JetBrains Mono and DejaVu fonts
@@ -131,6 +132,7 @@ def main():
         palette = os.path.join(tmp, "palette.png")
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", clip, "-vf", "palettegen=max_colors=128:stats_mode=full", palette], check=True)
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", clip, "-i", palette, "-lavfi", "paletteuse=dither=none:diff_mode=rectangle", target], check=True)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-sseof", "-1", "-i", clip, "-pix_fmt", "rgb24", "-update", "1", os.path.splitext(target)[0] + ".png"], check=True)
     print(f"{target}: {size}, {count / FPS:.1f}s, {os.path.getsize(target) // 1024} KB")
 
 
