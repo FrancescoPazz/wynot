@@ -2,7 +2,7 @@
 
 **It worked yesterday. `wynot` finds the line that broke it.**
 
-![A terminal: "wynot npm test" runs a failing test suite, tries 15 versions of the project in seven seconds, and points at one changed line, Math.round replaced by Math.floor, in a commit called "code style pass".](docs/demo.gif)
+![A terminal: "wynot npm test" runs a failing test suite, tries 15 versions of the project in less than eight seconds, and points at one changed line, Math.round replaced by Math.floor, in a commit called "code style pass".](docs/demo.gif)
 
 Put `wynot` in front of a command that has stopped working. It finds a version of your project that still works, then narrows down the difference by running your command again and again in a throwaway copy, until one change is left.
 
